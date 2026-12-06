@@ -185,9 +185,11 @@ The unpublished private root package is not sent for a PyPI lookup; all declared
 third-party requirements are included. This is advisory checking of current
 resolution, not a lockfile or proof that future resolutions are identical.
 The existing protected release-artifact check waits for all platform and audit
-jobs and always runs an explicit prerequisite-result check, so failed, skipped
-or cancelled platform/audit jobs cannot leave the protected release check
-skipped. Its name and the repository's required checks are unchanged.
+jobs and runs an explicit prerequisite-result check after any failed or skipped
+prerequisite, so those cannot leave the protected release check silently
+passing. It does not run when the workflow run itself is cancelled, so a
+superseded PR run cannot hold its replacement run behind it. Its name and the
+repository's required checks are unchanged.
 
 Artifact verification computes the SHA256 of the supplied wheel and tests that
 wheel in isolation. This establishes integrity relative to the supplied artifact,
