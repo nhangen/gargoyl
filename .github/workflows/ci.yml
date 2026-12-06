@@ -98,9 +98,11 @@ jobs:
   release-artifact:
     # Keep the existing protected release check dependent on every new gate.
     needs: [lint-and-test, macos-native, dependency-audit]
-    # A skipped required check can count as passing. Always run and explicitly
-    # reject any failed/cancelled/skipped prerequisite before producing a wheel.
-    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # A skipped required check can count as passing. Run after any failed or
+    # skipped prerequisite and explicitly reject it before producing a wheel,
+    # but not when the run itself was cancelled: always() still queued this job
+    # for a superseded PR run, which held the replacement run on the runner.
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: local-ci-b6b0a4fed6586b3a
     timeout-minutes: 15
     steps:
