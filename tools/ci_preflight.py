@@ -50,8 +50,8 @@ EXIT_HELD_BLOCKED = 3
 
 EXPECTED_DIGESTS = {
     ".github/workflows/ci.yml": {
-        "sha256": "d43e5301610a1d318b5094c16bfa86d54d2915ec86ed89b35c9c7a9b08d700c4",
-        "git": "f6eebc0e70045d4333cdd8bc611d7abce63011f3",
+        "sha256": "2b7b744aa0934d6f730768a26bca0ce9af71a6efdf8e45f36e2ec37fc5fbfb21",
+        "git": "c78a4837f465bb4c0a36cbd9a7bf8dc1dc03fc83",
     },
     "pyproject.toml": {
         "sha256": "10f1a10cc95e3b8e2ec5b0931b91f580fe3061f7a00eeac2f4d4215555db3b69",
@@ -160,7 +160,7 @@ EXPECTED_CONCURRENCY = {
     "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
 }
 EXPECTED_RELEASE_IF = (
-    "${{ always() && (github.event_name == 'push' || "
+    "${{ !cancelled() && (github.event_name == 'push' || "
     "github.event.pull_request.head.repo.full_name == github.repository) }}"
 )
 
@@ -346,7 +346,7 @@ def verify_workflow_contracts():
         ),
         "release_needs_all_three": set(release_job.get("needs", []))
         == {"lint-and-test", "macos-native", "dependency-audit"},
-        "release_if_always": release_job.get("if") == EXPECTED_RELEASE_IF,
+        "release_if_not_cancelled": release_job.get("if") == EXPECTED_RELEASE_IF,
         "checkout_credentials_not_persisted": len(checkout_steps) == 4
         and all(
             (step.get("with") or {}).get("persist-credentials") is False

@@ -21,8 +21,8 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_YML_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-EXPECTED_CI_GIT_SHA = "f6eebc0e70045d4333cdd8bc611d7abce63011f3"
-EXPECTED_CI_SHA256 = "d43e5301610a1d318b5094c16bfa86d54d2915ec86ed89b35c9c7a9b08d700c4"
+EXPECTED_CI_GIT_SHA = "c78a4837f465bb4c0a36cbd9a7bf8dc1dc03fc83"
+EXPECTED_CI_SHA256 = "2b7b744aa0934d6f730768a26bca0ce9af71a6efdf8e45f36e2ec37fc5fbfb21"
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -168,7 +168,7 @@ SAME_REPOSITORY_ONLY = (
     "github.event.pull_request.head.repo.full_name == github.repository }}"
 )
 EXPECTED_RELEASE_IF = (
-    "${{ always() && (github.event_name == 'push' || "
+    "${{ !cancelled() && (github.event_name == 'push' || "
     "github.event.pull_request.head.repo.full_name == github.repository) }}"
 )
 EXPECTED_TRIGGERS = {"pull_request": None, "push": {"branches": ["main"]}}
@@ -594,7 +594,7 @@ class CIWorkflowTests(unittest.TestCase):
         m14["permissions"] = {"contents": "write"}
         assert_mutant_fails(m14, "Weakened permissions to contents: write")
 
-        # M15: Change release job if: ${{ always() }} to if: success()
+        # M15: Change release job if to success()
         m15 = yaml.safe_load(yaml.dump(base_doc))
         m15["jobs"]["release-artifact"]["if"] = "success()"
         assert_mutant_fails(m15, "Changed release job if to success()")
@@ -624,6 +624,11 @@ class CIWorkflowTests(unittest.TestCase):
 
         def drop_fork_guard(doc):
             del doc["jobs"]["lint-and-test"]["if"]
+
+        def restore_release_if_always(doc):
+            doc["jobs"]["release-artifact"]["if"] = EXPECTED_RELEASE_IF.replace(
+                "!cancelled()", "always()"
+            )
 
         def persist_credentials(doc):
             doc["jobs"]["dependency-audit"]["steps"][0]["with"][
@@ -672,6 +677,7 @@ class CIWorkflowTests(unittest.TestCase):
             ),
             "dropped concurrency": lambda d: d.pop("concurrency"),
             "fork PR guard removed": drop_fork_guard,
+            "release job queues on cancelled runs": restore_release_if_always,
             "checkout persists credentials": persist_credentials,
             "job-local venv removed": drop_venv,
             "audit || true": or_true,
@@ -987,8 +993,8 @@ class CIWorkflowTests(unittest.TestCase):
                 {"runs-on": "self-hosted"}
             ),
             "release_needs_all_three": drop_audit_need,
-            "release_if_always": lambda doc: doc["jobs"]["release-artifact"].update(
-                {"if": "${{ success() }}"}
+            "release_if_not_cancelled": lambda doc: doc["jobs"]["release-artifact"].update(
+                {"if": EXPECTED_RELEASE_IF.replace("!cancelled()", "always()")}
             ),
             "checkout_credentials_not_persisted": persist_release_checkout,
             "main_validation_not_cancelled": lambda doc: doc["concurrency"].update(
