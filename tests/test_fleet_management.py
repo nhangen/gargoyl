@@ -192,6 +192,14 @@ class ManagementTests(unittest.TestCase):
         self.assertIn('Durable encrypted history is not activated', page)
         self.assertIn('No history key is created', page)
 
+    def test_alias_source_span_escapes_untrusted_provider_names(self):
+        provider = self.inventory['providers'][0]
+        provider['name'] = 'Safe <b>&</b>'
+        provider_id = self.project()['rows'][0]['provider_id']
+        page = self.page(aliases={provider_id: 'My alias'})
+        self.assertIn('Local alias · source: Safe &lt;b&gt;&amp;&lt;/b&gt;', page)
+        self.assertNotIn('source: Safe <b>', page)
+
 
 class HistoryWorkflowTests(unittest.TestCase):
     def sample(self, at, requests, tokens):
