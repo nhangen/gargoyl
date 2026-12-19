@@ -612,6 +612,7 @@ def main():
         elif mode in {"fleet-session", "fleet-session-remember", "fleet-restore"}:
             from gargoyl.fleet_session import (
                 PERSISTENT_SESSION_SECONDS,
+                RETRY_BUDGET,
                 SESSION_SECONDS,
                 pipe_wait,
                 private_send,
@@ -648,7 +649,7 @@ def main():
                     raise ValueError("saved account scope unavailable")
                 if "retry_count" in request:
                     rc = request["retry_count"]
-                    if type(rc) is not int or not 0 <= rc <= 5:
+                    if type(rc) is not int or not 0 <= rc <= RETRY_BUDGET:
                         raise ValueError("invalid retry count")
                     retry_count = rc
                 import math

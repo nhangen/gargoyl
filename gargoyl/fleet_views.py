@@ -287,7 +287,13 @@ def render_fleet(
                     )
                 elif reason == "auth_required" or inventory["connection"] == "auth_required":
                     warn_text = (
-                        "Account authorization was rejected (HTTP 401/403). Connect fleet to approve a new read-only session. "
+                        "Account authorization was rejected (HTTP 401). Connect fleet to approve a new read-only session. "
+                        "These are cached records. Heartbeat timestamps are historical evidence."
+                    )
+                elif reason == "forbidden" or inventory["connection"] == "forbidden":
+                    warn_text = (
+                        "Darkbloom refused the request (HTTP 403) without establishing credential revocation. "
+                        "Your saved sign-in is preserved; connect again to confirm scope. "
                         "These are cached records. Heartbeat timestamps are historical evidence."
                     )
                 elif reason == "retry_exhausted" or lifecycle.get("status") == "terminal_failure":
@@ -313,7 +319,13 @@ def render_fleet(
                 )
             elif inventory["connection"] == "auth_required":
                 warn_text = (
-                    "Account authorization was rejected (HTTP 401/403). Connect fleet to approve a new read-only session. "
+                    "Account authorization was rejected (HTTP 401). Connect fleet to approve a new read-only session. "
+                    "These are cached records. Heartbeat timestamps are historical evidence."
+                )
+            elif inventory["connection"] == "forbidden":
+                warn_text = (
+                    "Darkbloom refused the request (HTTP 403) without establishing credential revocation. "
+                    "Your saved sign-in is preserved; connect again to confirm scope. "
                     "These are cached records. Heartbeat timestamps are historical evidence."
                 )
             elif lifecycle is not None and lifecycle.get("status") == "starting":

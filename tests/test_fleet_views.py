@@ -93,11 +93,20 @@ class FleetViewTests(unittest.TestCase):
     def test_lifecycle_diagnostics_distinguish_gui_loss_transient_and_auth_failure(self):
         value = normalize_inventory(response(), NOW)
 
-        # 1. Genuinely established auth failure
+        # 1. Genuinely established auth failure (HTTP 401 only)
         value["connection"] = "auth_required"
         auth_page = render_view("fleet", None, None, inventory=value, now=NOW)
-        self.assertIn("Account authorization was rejected (HTTP 401/403)", auth_page)
+        self.assertIn("Account authorization was rejected (HTTP 401)", auth_page)
+        self.assertNotIn("HTTP 403", auth_page)
         self.assertIn("auth_required", auth_page)
+
+        # 1b. Issue #77: HTTP 403 is a distinct forbidden signal that preserves
+        # the saved sign-in (must NOT be rendered as a 401 auth rejection).
+        value["connection"] = "forbidden"
+        forb_page = render_view("fleet", None, None, inventory=value, now=NOW)
+        self.assertIn("HTTP 403", forb_page)
+        self.assertIn("saved sign-in is preserved", forb_page)
+        self.assertNotIn("auth_required", forb_page)
 
         # 2. Transient failure: communication error, collection retrying
         value["connection"] = "unavailable"

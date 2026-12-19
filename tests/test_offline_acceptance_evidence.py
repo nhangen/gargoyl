@@ -187,6 +187,107 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertNotIn("decoy gargoyl imported", result.stderr)
             self.assertTrue((out / "offline_acceptance_evidence.json").is_file())
 
+    # ---- Issue #75: atomic publication contract and error-path distinction ----
+
+    def test_reused_output_directory_produces_a_single_coherent_run(self):
+        # Issue #75: a repeated run over an existing output directory must still
+        # publish exactly one coherent aggregate (not a prior passing aggregate
+        # beside newer partial HTML) and exit 0.
+        with tempfile.TemporaryDirectory(prefix="gargoyl-reuse-") as tmp:
+            out = Path(tmp)
+            first = run_runner(out)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            second = run_runner(out)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(second.stderr, "")
+            self.assertIn(RUNNER_MODULE.MARKER, second.stdout)
+            # Exactly one aggregate JSON and one HTML per scenario — no duplicates.
+            self.assertEqual(list(out.glob("*.json")), [out / "offline_acceptance_evidence.json"])
+            self.assertEqual(sorted(p.name for p in out.glob("*.html")),
+                             sorted(name + ".html" for name in SCENARIO_NAMES))
+            # No leftover staging directory.
+            self.assertEqual([p for p in out.iterdir() if p.name.startswith(".offline-evidence-staging-")], [])
+            evidence = self.load(out)
+            self.assertTrue(evidence["all_matched"])
+            self.assertEqual(sorted(evidence["scenarios"]), sorted(SCENARIO_NAMES))
+
+    def test_out_named_by_existing_regular_file_exits_generation_error(self):
+        # Issue #75: --out naming an existing regular file must fail closed with a
+        # generation/output error (exit 2), not a label mismatch (exit 1).
+        with tempfile.TemporaryDirectory(prefix="gargoyl-file-out-") as tmp:
+            file_path = Path(tmp) / "out"
+            file_path.write_text("not a directory", encoding="utf-8")
+            result = run_runner(file_path)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("Output path must be a directory", result.stderr)
+            self.assertNotIn("mismatch [", result.stderr)
+
+    def test_injected_mid_run_generation_failure_publishes_no_aggregate(self):
+        # Issue #75: an injected mid-run generation failure must exit with the
+        # generation-error code (2), print the bounded message, and leave NO
+        # aggregate JSON (a prior passing aggregate must not be presented as the
+        # new run) and no leftover staging directory.
+        source = RUNNER.read_text(encoding="utf-8")
+        # Inject a crash into the second scenario's build() call, after the first
+        # scenario's artifacts have been staged.
+        anchor = "            snapshots, host, evaluated, dashboard, page, records = build()"
+        injected = (
+            "            if name == 'stale_snapshot':\n"
+            "                raise RuntimeError('injected mid-run generation failure')\n"
+            + anchor
+        )
+        mutated = source.replace(anchor, injected, 1)
+        self.assertNotEqual(mutated, source)
+        # Preserve checkout import precedence in the scratch mutant copy.
+        mutated = mutated.replace(
+            "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))",
+            f"sys.path.insert(0, {repr(str(ROOT))})"
+        )
+        with tempfile.TemporaryDirectory(prefix="gargoyl-midrun-") as tmp:
+            copy = Path(tmp) / "mutant_runner.py"
+            copy.write_text(mutated, encoding="utf-8")
+            out = Path(tmp) / "out"
+            result = run_runner(out, script=copy)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("Offline fixture artifacts unavailable:", result.stderr)
+            self.assertIn("injected mid-run generation failure", result.stderr)
+            self.assertNotIn("mismatch [", result.stderr)
+            # No aggregate JSON was published, and no partial HTML was promoted.
+            self.assertFalse((out / "offline_acceptance_evidence.json").exists())
+            self.assertEqual(list(out.glob("*.html")), [])
+            self.assertEqual([p for p in out.iterdir() if p.name.startswith(".offline-evidence-staging-")], [])
+
+    def test_generation_error_code_distinct_from_label_mismatch(self):
+        # Issue #75: label mismatch exits 1, generation/output error exits 2 —
+        # distinct, unambiguous outcome codes for two different failure classes.
+        source = RUNNER.read_text(encoding="utf-8")
+        path_fix = "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))"
+        root_fix = f"sys.path.insert(0, {repr(str(ROOT))})"
+        with tempfile.TemporaryDirectory(prefix="gargoyl-codes-") as tmp:
+            # (a) A passing baseline run exits 0 and publishes the aggregate.
+            base_out = Path(tmp) / "base"
+            self.assertEqual(run_runner(base_out).returncode, 0)
+            self.assertTrue((base_out / "offline_acceptance_evidence.json").is_file())
+            # (b) A label mismatch (deviation from hand-computed labels) exits 1.
+            mismatch_source = source.replace(path_fix, root_fix).replace('"stale"', '"observed"')
+            mismatch_copy = Path(tmp) / "mismatch_runner.py"
+            mismatch_copy.write_text(mismatch_source, encoding="utf-8")
+            mismatch_out = Path(tmp) / "mismatch"
+            self.assertEqual(run_runner(mismatch_out, script=mismatch_copy).returncode, 1)
+            # (c) A generation error (injected mid-run crash) exits 2 and publishes no aggregate.
+            midrun_source = source.replace(path_fix, root_fix).replace(
+                "            snapshots, host, evaluated, dashboard, page, records = build()",
+                "            if name == 'stale_snapshot':\n"
+                "                raise RuntimeError('injected mid-run generation failure')\n"
+                "            snapshots, host, evaluated, dashboard, page, records = build()", 1)
+            midrun_copy = Path(tmp) / "midrun_runner.py"
+            midrun_copy.write_text(midrun_source, encoding="utf-8")
+            midrun_out = Path(tmp) / "midrun"
+            result = run_runner(midrun_out, script=midrun_copy)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Offline fixture artifacts unavailable:", result.stderr)
+            self.assertFalse((midrun_out / "offline_acceptance_evidence.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

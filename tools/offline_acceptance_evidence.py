@@ -11,7 +11,10 @@ effective label deviates from the hand-computed expectation.
 
 import argparse
 import json
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 # A script starts with tools/ on sys.path; prioritize this checkout, never a stale
@@ -211,27 +214,62 @@ def format_marked_html(page, scenario_name, scenario_matched):
 
 
 def build_artifacts(out):
-    scenarios, all_matched = {}, True
-    for name, build in SCENARIOS:
-        snapshots, host, evaluated, dashboard, page, records = build()
-        scenario_matched = all(record["matched"] for record in records)
-        marked_page = format_marked_html(page, name, scenario_matched)
-        scenarios[name] = {
-            "scenario": name,
-            "evaluated_at": evaluated,
-            "host_ids": [host],
-            "snapshots": [encode_snapshot(snapshot).decode("utf-8") for snapshot in snapshots],
-            "projected": dashboard,
-            "checks": records,
-            "all_matched": scenario_matched,
-        }
-        all_matched = all_matched and scenario_matched
-        write_text(out / (name + ".html"), marked_page)
-    evidence = {"marker": MARKER, "note": NOTE, "reference_time": REFERENCE_TIME,
-                "scenarios": scenarios, "all_matched": all_matched}
-    write_text(out / "offline_acceptance_evidence.json", json.dumps(
-        evidence, sort_keys=True, separators=(",", ":"), allow_nan=False))
+    """Generate the full artifact run into a private staging directory.
+
+    Issue #75 publication contract: no artifact is written into the public
+    output directory until the entire run (every scenario HTML and the aggregate
+    JSON) has been generated and marked. Generation happens in a same-filesystem
+    staging directory; ``publish_artifacts`` then moves each fully-formed artifact
+    in, last. A generation failure therefore never leaves a prior passing
+    aggregate presented as the new run, and never leaves half-written HTML.
+    """
+    staging = Path(tempfile.mkdtemp(prefix=".offline-evidence-staging-", dir=str(out)))
+    try:
+        scenarios, all_matched = {}, True
+        for name, build in SCENARIOS:
+            snapshots, host, evaluated, dashboard, page, records = build()
+            scenario_matched = all(record["matched"] for record in records)
+            marked_page = format_marked_html(page, name, scenario_matched)
+            scenarios[name] = {
+                "scenario": name,
+                "evaluated_at": evaluated,
+                "host_ids": [host],
+                "snapshots": [encode_snapshot(snapshot).decode("utf-8") for snapshot in snapshots],
+                "projected": dashboard,
+                "checks": records,
+                "all_matched": scenario_matched,
+            }
+            all_matched = all_matched and scenario_matched
+            write_text(staging / (name + ".html"), marked_page)
+        evidence = {"marker": MARKER, "note": NOTE, "reference_time": REFERENCE_TIME,
+                    "scenarios": scenarios, "all_matched": all_matched}
+        write_text(staging / "offline_acceptance_evidence.json", json.dumps(
+            evidence, sort_keys=True, separators=(",", ":"), allow_nan=False))
+    except BaseException:
+        # Generation failed (including a crash): remove staging so no partial or
+        # stale artifacts are promoted, then re-raise for the caller to classify.
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    publish_artifacts(staging, out)
     return scenarios, all_matched
+
+
+def publish_artifacts(staging, out):
+    """Move fully-formed artifacts from staging into the output directory.
+
+    Each artifact is moved in with ``os.replace`` (atomic on the same filesystem)
+    in a deterministic order with the aggregate JSON last, so a completed run is
+    always coherent. On any failure, the staging tree is removed and the failure
+    is re-raised; a prior passing aggregate is never left to describe the new run.
+    """
+    names = [name + ".html" for name, _ in SCENARIOS] + ["offline_acceptance_evidence.json"]
+    try:
+        for name in names:
+            os.replace(str(staging / name), str(out / name))
+        staging.rmdir()
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
 
 def main(argv=None):
@@ -239,14 +277,23 @@ def main(argv=None):
     parser.add_argument("--out", required=True, help="directory for offline fixture artifacts")
     args = parser.parse_args(argv)
     out = Path(args.out)
+    # Issue #75: distinguish generation/output errors (exit 2) from label
+    # mismatches (exit 1) so the outcome is unambiguous.
     if out.exists() and not out.is_dir():
         print("Output path must be a directory; artifacts not written.", file=sys.stderr)
         return 2
     try:
         out.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        print(f"Output directory unavailable: {error}", file=sys.stderr)
+        return 2
+    try:
         scenarios, all_matched = build_artifacts(out)
-    except (OSError, RuntimeError) as error:
-        print("Offline fixture artifacts unavailable:", error, file=sys.stderr)
+    except Exception as error:
+        # Generation/output failure (Issue #75): the run did not complete, so no
+        # (possibly prior passing) aggregate may be presented as the new run.
+        # Bounded message: never echo a traceback, only the error text.
+        print(f"Offline fixture artifacts unavailable: {error}", file=sys.stderr)
         return 2
     directory = out.resolve()
     if all_matched:

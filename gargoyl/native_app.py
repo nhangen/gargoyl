@@ -409,6 +409,13 @@ enum FleetRecoveryDecision: Equatable {
     case none
 }
 
+// Issue #88: single Swift-side source for the reader retry budget. It is the
+// Swift counterpart of the Python constant `RETRY_BUDGET` in
+// gargoyl/fleet_session.py (which drives both the reader default and the
+// gui_runtime restore-payload validation). The native self-test pins that this
+// value stays equal to the Python constant so the two cannot drift.
+let kFleetReaderRetryBudget = 5
+
 func decideFleetRecovery(
     reason: String,
     retryCount: Int,
@@ -419,13 +426,16 @@ func decideFleetRecovery(
     ownerActive: Bool
 ) -> FleetRecoveryDecision {
     guard generationMatch, !preview, ownerActive else { return .none }
-    if ["auth_required", "scope_refused", "expired"].contains(reason) {
+    // Issue #77: forbidden is a distinct non-retriable signal (the server refused
+    // without establishing revocation); it must not be retried and must not
+    // delete a saved session.
+    if ["auth_required", "forbidden", "scope_refused", "expired"].contains(reason) {
         return .none
     }
     guard let expires = savedExpires, expires > now else {
         return .none
     }
-    if retryCount < 5 {
+    if retryCount < kFleetReaderRetryBudget {
         let attempt = retryCount + 1
         let delay: Double = reason == "session_busy" ? 3.0 : min(60.0, 3.0 * pow(2.0, Double(retryCount)))
         return .retry(delay: delay, attempt: attempt)
@@ -1034,7 +1044,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                 savedFleetState.revoked=true
                 if savedFleetState.stored, let credential=savedFleetState.credential { queueCredentialRemoval(.matching(credential)) }
             }
-            let reasons = ["session_busy":"Another local account reader is still closing. A saved read-only session may resume after it exits.","scope_refused":"Darkbloom did not confirm the read-only scope. Provider-control fallback was refused.","auth_required":"Account authorization is unavailable. Connect again to resume read-only collection.","invalid_data":"Account inventory could not be validated. No substitute fleet or health verdict is shown.","expired":"Account connection expired. Connect again; no credential was saved."]
+            let reasons = ["session_busy":"Another local account reader is still closing. A saved read-only session may resume after it exits.","scope_refused":"Darkbloom did not confirm the read-only scope. Provider-control fallback was refused.","auth_required":"Account authorization is unavailable. Connect again to resume read-only collection.","forbidden":"Darkbloom refused this request without establishing credential revocation. Your saved sign-in is preserved; connect again to confirm scope.","invalid_data":"Account inventory could not be validated. No substitute fleet or health verdict is shown.","expired":"Account connection expired. Connect again; no credential was saved."]
             fleetStatus.stringValue = reasons[reason] ?? "Account collection unavailable. Cached reports are not current health evidence."
             if accountView(viewSelection.selected) { refresh() }
         }
@@ -1966,6 +1976,11 @@ if CommandLine.arguments.contains("--self-test") {
     // 8. 6th attempt (retryCount == 5) reaches .terminal
     precondition(decideFleetRecovery(reason: "unavailable", retryCount: 5, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
     precondition(decideFleetRecovery(reason: "session_busy", retryCount: 5, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
+    // Issue #88: pin the Swift recovery budget against the Python RETRY_BUDGET
+    // constant (gargoyl/fleet_session.py = 5). If the Python value changes, this
+    // assertion must be updated to the same value, keeping the two in lockstep.
+    precondition(kFleetReaderRetryBudget == 5)
+    precondition(decideFleetRecovery(reason: "unavailable", retryCount: kFleetReaderRetryBudget - 1, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .retry(delay: 48.0, attempt: kFleetReaderRetryBudget))
 
     // Preview app never starts worker or reads credentialStore
     var previewStoreOpens = 0

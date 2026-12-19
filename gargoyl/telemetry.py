@@ -149,11 +149,32 @@ def decode_snapshot(payload):
 
 
 def effective_state(field, now):
-    """Use read time, not a producer's healthy label, to determine staleness."""
+    """Use read time, not a producer's healthy label, to determine staleness.
+
+    Issue #74 decision on TTL semantics. The three evidence classes are kept
+    distinct at read time:
+
+    * **Missing evidence** — no report at all. The collector/dashboard layer
+      renders this as ``unknown · No report``; it never reaches this function.
+    * **Reported-unknown evidence** — the producer reported ``unknown`` (or
+      ``blocked``), both of which carry no value by v1 policy. TTL expiry does
+      NOT re-label these as ``stale``. ``stale`` means a *value* is out of date;
+      a reported-unknown has no value to go out of date, and the producer's
+      "I don't know" is preserved (``reported_state`` stays ``unknown``).
+    * **Expired observed evidence** — a producer reported a real value
+      (``observed``); once its freshness window lapses it becomes ``stale`` so
+      readers treat the value as out of date rather than current.
+
+    A future timestamp always reads as ``unknown`` regardless of reported state.
+    """
     observed = timestamp(field["timestamp"])
     current = timestamp(now)
     if observed > current:
         return "unknown"
+    # A value-less reported state is not "stale" evidence: there is no value whose
+    # freshness can lapse. Preserve the producer's reported unknown/blocked label.
+    if field["state"] in {"unknown", "blocked"}:
+        return field["state"]
     if (current - observed).total_seconds() > field["freshness_seconds"]:
         return "stale"
     return field["state"]

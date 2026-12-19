@@ -38,6 +38,7 @@ READER_EXIT_REASONS = {
     "intentional_quit",
     "owner_inactive",
     "auth_required",
+    "forbidden",
     "scope_refused",
     "expired",
     "retry_exhausted",
@@ -265,7 +266,7 @@ def validate_inventory(value):
         or value["schema"] not in {1, 2}
         or value["source"] != SOURCE
         or value["connection"]
-        not in {"connected", "unavailable", "auth_required", "disconnected"}
+        not in {"connected", "unavailable", "auth_required", "forbidden", "disconnected"}
         or type(value["partial"]) is not bool
         or type(value["rejected_records"]) is not int
         or not 0 <= value["rejected_records"] <= MAX_PROVIDERS

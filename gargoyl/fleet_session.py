@@ -16,6 +16,11 @@ from gargoyl.fleet_state import _directory, normalize_inventory, utc_now
 SESSION_SECONDS = 86400
 PERSISTENT_SESSION_SECONDS = 30 * 86400
 POLL_SECONDS = 30
+# Issue #88: the reader retry budget is defined exactly once here and is the
+# single source of truth for the default (fleet_session) and the native
+# restore-payload validation (gui_runtime). The Swift recovery budget in
+# native_app.py must stay equal to this value; a native self-test pins that.
+RETRY_BUDGET = 5
 
 
 def current_incarnation():
@@ -98,6 +103,24 @@ def pipe_wait(stream, seconds, owner):
                 return
 
 
+def _persist_lifecycle(cache, record, send):
+    """Owner-gated lifecycle write with a bounded, fixed, nonsecret failure flag.
+
+    Issue #79: previously these writes swallowed OSError/ValueError with no
+    observable result. On failure we emit a fixed diagnostic event through the
+    existing bounded private pipe. No exception strings, paths, provider
+    payloads, credentials or raw session context are copied. A send failure is
+    itself swallowed (the diagnostic channel must not become a new failure mode).
+    """
+    try:
+        cache.write_lifecycle(record)
+    except (OSError, ValueError):
+        try:
+            send(dict(kind="fleet-lifecycle-write-failed"))
+        except Exception:
+            pass
+
+
 def _run_session(
     cache,
     *,
@@ -111,7 +134,7 @@ def _run_session(
     remember=False,
     session_seconds=SESSION_SECONDS,
     retry_count=0,
-    retry_budget=5,
+    retry_budget=RETRY_BUDGET,
     gui_owner=None,
 ):
     client = client or AccountClient()
@@ -141,10 +164,7 @@ def _run_session(
         "retry_count": retry_count,
         "retry_budget": retry_budget,
     }
-    try:
-        cache.write_lifecycle(lifecycle_record)
-    except (OSError, ValueError):
-        pass
+    _persist_lifecycle(cache, lifecycle_record, send)
     try:
         wait(0)
         if not owner():
@@ -185,10 +205,7 @@ def _run_session(
         send(dict(kind="fleet-connected"))
         lifecycle_record["status"] = "running"
         lifecycle_record["observed_at"] = now()
-        try:
-            cache.write_lifecycle(lifecycle_record)
-        except (OSError, ValueError):
-            pass
+        _persist_lifecycle(cache, lifecycle_record, send)
         failures = 0
         while monotonic() < end:
             wait(0)
@@ -207,10 +224,7 @@ def _run_session(
                 lifecycle_record["observed_at"] = now()
                 lifecycle_record["status"] = "running"
                 lifecycle_record["exit_reason"] = "none"
-                try:
-                    cache.write_lifecycle(lifecycle_record)
-                except (OSError, ValueError):
-                    pass
+                _persist_lifecycle(cache, lifecycle_record, send)
                 if remember and not credential_sent:
                     wait(0)
                     if not owner():
@@ -233,12 +247,16 @@ def _run_session(
                 )
             except FleetError as e:
                 if inventory is not None:
-                    inventory = dict(
-                        inventory,
-                        connection="auth_required"
-                        if e.reason == "auth_required"
-                        else "unavailable",
+                    # Issue #77: preserve the specific terminal reason (including
+                    # the distinct `forbidden`) in the inventory connection field
+                    # so the view/native layers can tell forbidden apart from
+                    # auth_required. Transient failures stay `unavailable`.
+                    connection = (
+                        "unavailable"
+                        if e.reason == "unavailable"
+                        else e.reason
                     )
+                    inventory = dict(inventory, connection=connection)
                     cache.write(inventory)
                 if e.reason == "unavailable":
                     lifecycle_record["status"] = "transient_failure"
@@ -247,14 +265,14 @@ def _run_session(
                     lifecycle_record["status"] = "stopped"
                     lifecycle_record["exit_reason"] = "auth_required"
                     lifecycle_record["observed_at"] = now()
-                elif e.reason in {"scope_refused", "expired"}:
+                elif e.reason in {"scope_refused", "expired", "forbidden"}:
+                    # Issue #77: forbidden is a distinct non-revocation signal; the
+                    # session stops with its own exit_reason so the native layer can
+                    # preserve the saved credential.
                     lifecycle_record["status"] = "stopped"
                     lifecycle_record["exit_reason"] = e.reason
                     lifecycle_record["observed_at"] = now()
-                try:
-                    cache.write_lifecycle(lifecycle_record)
-                except (OSError, ValueError):
-                    pass
+                _persist_lifecycle(cache, lifecycle_record, send)
                 send(dict(kind="fleet-unavailable", reason=e.reason))
                 if e.reason != "unavailable":
                     return
@@ -277,7 +295,7 @@ def _run_session(
         if lifecycle_record.get("exit_reason") == "none":
             if isinstance(error, FleetError):
                 lifecycle_record["exit_reason"] = (
-                    error.reason if error.reason in {"auth_required", "scope_refused", "expired"} else "unknown"
+                    error.reason if error.reason in {"auth_required", "forbidden", "scope_refused", "expired"} else "unknown"
                 )
             else:
                 lifecycle_record["exit_reason"] = "unknown"
@@ -306,25 +324,23 @@ def _run_session(
             except (OSError, ValueError):
                 pass
         if lifecycle_record is not None:
-            try:
-                lifecycle_record["observed_at"] = now()
-                if lifecycle_record.get("exit_reason") in {"none", None}:
-                    lifecycle_record["exit_reason"] = "unknown"
-                lifecycle_record["status"] = (
-                    "stopped"
-                    if lifecycle_record.get("exit_reason")
-                    in {
-                        "intentional_disconnect",
-                        "intentional_quit",
-                        "auth_required",
-                        "scope_refused",
-                        "expired",
-                    }
-                    else "exited"
-                )
-                cache.write_lifecycle(lifecycle_record)
-            except (OSError, ValueError):
-                pass
+            lifecycle_record["observed_at"] = now()
+            if lifecycle_record.get("exit_reason") in {"none", None}:
+                lifecycle_record["exit_reason"] = "unknown"
+            lifecycle_record["status"] = (
+                "stopped"
+                if lifecycle_record.get("exit_reason")
+                in {
+                    "intentional_disconnect",
+                    "intentional_quit",
+                    "auth_required",
+                    "forbidden",
+                    "scope_refused",
+                    "expired",
+                }
+                else "exited"
+            )
+            _persist_lifecycle(cache, lifecycle_record, send)
 
 
 def run_session(cache, **kwargs):
