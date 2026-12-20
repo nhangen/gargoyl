@@ -6,7 +6,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from gargoyl.telemetry import decode_snapshot
 
@@ -171,7 +174,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             result = run_runner(out, script=copy)
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn("Offline fixture artifacts unavailable:", result.stderr)
-            self.assertIn("Expected exactly one '<h1>Drifted heading</h1>'", result.stderr)
+            self.assertIn("Invalid fixture heading", result.stderr)
             self.assertFalse((out / "offline_acceptance_evidence.json").exists())
 
     def test_runner_imports_this_checkout_even_with_decoy_on_pythonpath_and_external_cwd(self):
@@ -247,15 +250,68 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             copy = Path(tmp) / "mutant_runner.py"
             copy.write_text(mutated, encoding="utf-8")
             out = Path(tmp) / "out"
+            self.assertEqual(run_runner(out).returncode, 0)
             result = run_runner(out, script=copy)
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn("Offline fixture artifacts unavailable:", result.stderr)
-            self.assertIn("injected mid-run generation failure", result.stderr)
+            self.assertNotIn("injected mid-run generation failure", result.stderr)
             self.assertNotIn("mismatch [", result.stderr)
             # No aggregate JSON was published, and no partial HTML was promoted.
             self.assertFalse((out / "offline_acceptance_evidence.json").exists())
             self.assertEqual(list(out.glob("*.html")), [])
             self.assertEqual([p for p in out.iterdir() if p.name.startswith(".offline-evidence-staging-")], [])
+
+    def test_publication_failure_removes_runner_output_but_keeps_unrelated_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.assertEqual(run_runner(out).returncode, 0)
+            unrelated = out / "unrelated.html"
+            unrelated.write_text("leave this alone", encoding="utf-8")
+            replace = os.replace
+
+            def fail_second(source, target):
+                if Path(target).name == "stale_snapshot.html":
+                    raise OSError("private synthetic path\nsecond line")
+                replace(source, target)
+
+            with patch.object(RUNNER_MODULE.os, "replace", side_effect=fail_second):
+                self.assertEqual(RUNNER_MODULE.main(["--out", str(out)]), 2)
+            self.assertEqual(list(out.iterdir()), [unrelated])
+
+    def test_blocked_invalidation_does_not_start_a_new_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.assertEqual(run_runner(out).returncode, 0)
+            aggregate = out / "offline_acceptance_evidence.json"
+            prior = aggregate.read_bytes()
+            diagnostics = StringIO()
+            with (
+                patch.object(Path, "unlink", side_effect=PermissionError("private fixture path")),
+                patch.object(RUNNER_MODULE, "_build_and_publish") as build,
+                redirect_stderr(diagnostics),
+            ):
+                self.assertEqual(RUNNER_MODULE.main(["--out", str(out)]), 2)
+            build.assert_not_called()
+            self.assertIn("Output may belong to an earlier run", diagnostics.getvalue())
+            self.assertNotIn("private fixture path", diagnostics.getvalue())
+            self.assertEqual(aggregate.read_bytes(), prior)
+
+    def test_renderer_title_change_fails_closed(self):
+        source = RUNNER.read_text(encoding="utf-8")
+        target = 'title_target = "<title>Gargoyl fleet evidence</title>"'
+        self.assertIn(target, source)
+        mutated = source.replace(target, 'title_target = "<title>Drifted title</title>"').replace(
+            "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))",
+            f"sys.path.insert(0, {str(ROOT)!r})",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            copy = Path(tmp) / "mutant_runner.py"
+            copy.write_text(mutated, encoding="utf-8")
+            result = run_runner(out, script=copy)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("Invalid fixture title", result.stderr)
+            self.assertEqual(list(out.iterdir()), [])
 
     def test_generation_error_code_distinct_from_label_mismatch(self):
         # Issue #75: label mismatch exits 1, generation/output error exits 2 —
