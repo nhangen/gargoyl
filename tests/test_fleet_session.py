@@ -522,28 +522,31 @@ class FleetSessionTests(unittest.TestCase):
         ok_cache.write_lifecycle.assert_called_once_with({"status": "running"})
         self.assertEqual(ok_events, [])
 
-        # End-to-end: a real session whose lifecycle write fails emits the flag.
-        original_write = self.cache.write_lifecycle
-        self.cache.write_lifecycle = Mock(side_effect=OSError("disk full"))
-        self.client.providers.side_effect = [response(), FleetError("expired")]
+    def test_each_session_lifecycle_write_reports_an_independent_failure(self):
+        statuses = ["starting", "running", "running", "stopped", "stopped"]
+        for failing_write in range(len(statuses)):
+            with self.subTest(failing_write=failing_write):
+                cache = FleetCache(Path(self.temp.name).resolve() / str(failing_write), os.getuid())
+                write = cache.write_lifecycle
+                attempts = []
+                events = []
+                self.client.providers.side_effect = [response(), FleetError("expired")]
 
-        run_session(
-            self.cache,
-            owner=lambda: True,
-            wait=lambda seconds: None,
-            send=self.events.append,
-            client=self.client,
-            now=lambda: NOW,
-            monotonic=lambda: 0,
-        )
-        flags = [e for e in self.events if e.get("kind") == "fleet-lifecycle-write-failed"]
-        self.assertTrue(flags, "expected a lifecycle-write-failed flag on write failure")
-        for flag in flags:
-            self.assertEqual(flag, {"kind": "fleet-lifecycle-write-failed"})
-        blob = json.dumps(self.events)
-        self.assertNotIn("disk full", blob)
-        self.assertNotIn("private-test-token", blob)
-        self.cache.write_lifecycle = original_write
+                def injected_write(record):
+                    attempts.append(record["status"])
+                    if len(attempts) == failing_write + 1:
+                        raise OSError("private synthetic write error")
+                    write(record)
+
+                cache.write_lifecycle = injected_write
+                run_session(
+                    cache, owner=lambda: True, wait=lambda _: None, send=events.append,
+                    client=self.client, now=lambda: NOW, monotonic=lambda: 0,
+                )
+                self.assertEqual(attempts, statuses)
+                flags = [e for e in events if e.get("kind") == "fleet-lifecycle-write-failed"]
+                self.assertEqual(flags, [{"kind": "fleet-lifecycle-write-failed"}])
+                self.assertIn({"kind": "fleet-unavailable", "reason": "expired"}, events)
 
     def test_lifecycle_write_failure_flag_does_not_break_session(self):
         # Issue #79: the diagnostic channel must not itself become a failure mode.

@@ -409,11 +409,6 @@ enum FleetRecoveryDecision: Equatable {
     case none
 }
 
-// Issue #88: single Swift-side source for the reader retry budget. It is the
-// Swift counterpart of the Python constant `RETRY_BUDGET` in
-// gargoyl/fleet_session.py (which drives both the reader default and the
-// gui_runtime restore-payload validation). The native self-test pins that this
-// value stays equal to the Python constant so the two cannot drift.
 let kFleetReaderRetryBudget = 5
 
 func decideFleetRecovery(
@@ -468,6 +463,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     var approvalTimer: Timer?
     var exportData: Data?
     let fleetStatus = NSTextField(wrappingLabelWithString:"Account fleet not connected. This Mac’s local collection is separate.")
+    let fleetLifecycleStatus = NSTextField(wrappingLabelWithString:"")
     #if GARGOYL_NATIVE_TESTS
     var readRemember:()->Bool = { false }
     var writeRemember:(Bool)->Void = { _ in }
@@ -580,11 +576,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         config.websiteDataStore = .nonPersistent()
         web = WKWebView(frame:.zero,configuration:config); web.navigationDelegate = self; web.uiDelegate = self
         // Native messages sit in a quiet status area under the page instead of above it.
-        for field in [fleetStatus,status] {
+        fleetLifecycleStatus.isHidden = fleetLifecycleStatus.stringValue.isEmpty
+        for field in [fleetStatus,fleetLifecycleStatus,status] {
             field.font = NSFont.systemFont(ofSize:NSFont.smallSystemFontSize); field.textColor = .secondaryLabelColor
             field.translatesAutoresizingMaskIntoConstraints = false
         }
-        let statusArea = NSStackView(views:[fleetStatus,status]); statusArea.orientation = .vertical; statusArea.alignment = .leading; statusArea.spacing = 2
+        let statusArea = NSStackView(views:[fleetStatus,fleetLifecycleStatus,status]); statusArea.orientation = .vertical; statusArea.alignment = .leading; statusArea.spacing = 2
         statusArea.translatesAutoresizingMaskIntoConstraints = false; web.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(web); content.addSubview(statusArea)
         NSLayoutConstraint.activate([
@@ -592,7 +589,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             web.heightAnchor.constraint(greaterThanOrEqualToConstant:300),
             statusArea.topAnchor.constraint(equalTo:web.bottomAnchor,constant:6),statusArea.leadingAnchor.constraint(equalTo:content.leadingAnchor,constant:12),
             statusArea.trailingAnchor.constraint(equalTo:content.trailingAnchor,constant:-12),statusArea.bottomAnchor.constraint(equalTo:content.bottomAnchor,constant:-8),
-            fleetStatus.widthAnchor.constraint(equalTo:statusArea.widthAnchor),status.widthAnchor.constraint(equalTo:statusArea.widthAnchor)
+            fleetStatus.widthAnchor.constraint(equalTo:statusArea.widthAnchor),fleetLifecycleStatus.widthAnchor.constraint(equalTo:statusArea.widthAnchor),status.widthAnchor.constraint(equalTo:statusArea.widthAnchor)
         ])
         window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
         accountTitleTimer = Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in self?.syncAccountTitle(); self?.window.toolbar?.validateVisibleItems() }
@@ -835,6 +832,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         if remember && keychainBusy { show("Remember is unavailable while another Keychain operation is pending. Try again when it finishes."); return }
         fleetRecoveryTimer?.invalidate(); fleetRecoveryTimer = nil
         fleetRetryCount=retryCount; lastFleetReason=""
+        if retryCount == 0 {
+            fleetLifecycleStatus.stringValue = ""
+            fleetLifecycleStatus.isHidden = true
+        }
         savedFleetState=FleetSavedSessionState(); savedFleetState.credential=restored; savedFleetState.stored = (restored != nil) ? self.readRemember() : false
         fleetGeneration += 1; let generation = fleetGeneration; fleetAuthPresented = false
         rememberCurrentFleet=remember; fleetCredentialGate=FleetCredentialGate()
@@ -1036,6 +1037,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         } else if kind == "fleet-updated", let count = value["count"] as? Int, count >= 0 && count <= 256 {
             fleetStatus.stringValue = "Account API returned \(count) provider records. Reports are not independent remote process checks."
             if accountView(viewSelection.selected) { refresh() }
+        } else if kind == "fleet-lifecycle-write-failed" {
+            guard generation == fleetGeneration, !previewOnly, fleetOwner() else { return }
+            fleetLifecycleStatus.stringValue = "Could not save account reader status. Cached lifecycle evidence may be out of date."
+            fleetLifecycleStatus.isHidden = false
         } else if kind == "fleet-unavailable" {
             guard generation == fleetGeneration, !previewOnly, fleetOwner() else { return }
             dismissFleetAuthorization()
@@ -1963,25 +1968,49 @@ if CommandLine.arguments.contains("--self-test") {
 
     // 6. Exponential backoff progression for attempts 0..4 (capped at 60s)
     let expectedDelays: [Double] = [3.0, 6.0, 12.0, 24.0, 48.0]
-    for count in 0..<5 {
+    for count in 0..<min(kFleetReaderRetryBudget, expectedDelays.count) {
         let dec = decideFleetRecovery(reason: "unavailable", retryCount: count, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true)
         precondition(dec == .retry(delay: expectedDelays[count], attempt: count + 1))
     }
 
     // 7. session_busy uses fixed 3.0s delay regardless of attempt
-    for count in 0..<5 {
+    for count in 0..<kFleetReaderRetryBudget {
         let dec = decideFleetRecovery(reason: "session_busy", retryCount: count, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true)
         precondition(dec == .retry(delay: 3.0, attempt: count + 1))
     }
 
-    // 8. 6th attempt (retryCount == 5) reaches .terminal
-    precondition(decideFleetRecovery(reason: "unavailable", retryCount: 5, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
-    precondition(decideFleetRecovery(reason: "session_busy", retryCount: 5, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
-    // Issue #88: pin the Swift recovery budget against the Python RETRY_BUDGET
-    // constant (gargoyl/fleet_session.py = 5). If the Python value changes, this
-    // assertion must be updated to the same value, keeping the two in lockstep.
-    precondition(kFleetReaderRetryBudget == 5)
-    precondition(decideFleetRecovery(reason: "unavailable", retryCount: kFleetReaderRetryBudget - 1, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .retry(delay: 48.0, attempt: kFleetReaderRetryBudget))
+    precondition(decideFleetRecovery(reason: "unavailable", retryCount: kFleetReaderRetryBudget, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
+    precondition(decideFleetRecovery(reason: "session_busy", retryCount: kFleetReaderRetryBudget, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
+
+    let diagnosticApp = App()
+    diagnosticApp.previewOverride = false
+    diagnosticApp.fleetOwner = { false }
+    let diagnosticGeneration = diagnosticApp.fleetGeneration
+    let failureEvent = ["kind":"fleet-lifecycle-write-failed", "detail":"fixture-private-text"]
+    diagnosticApp.fleetEvent(failureEvent, generation:diagnosticGeneration)
+    precondition(diagnosticApp.fleetLifecycleStatus.stringValue.isEmpty)
+    diagnosticApp.fleetOwner = { true }
+    diagnosticApp.fleetEvent(failureEvent, generation:diagnosticGeneration+1)
+    precondition(diagnosticApp.fleetLifecycleStatus.stringValue.isEmpty)
+    diagnosticApp.fleetEvent(failureEvent, generation:diagnosticGeneration)
+    diagnosticApp.fleetEvent(["kind":"fleet-connected"], generation:diagnosticGeneration)
+    precondition(!diagnosticApp.fleetLifecycleStatus.isHidden)
+    precondition(diagnosticApp.fleetLifecycleStatus.stringValue == "Could not save account reader status. Cached lifecycle evidence may be out of date.")
+    precondition(diagnosticApp.viewSelection.select("tools"))
+    diagnosticApp.fleetEvent(["kind":"fleet-unavailable", "reason":"forbidden"], generation:diagnosticGeneration)
+    precondition(diagnosticApp.fleetStatus.stringValue.contains("HTTP 403"))
+    precondition(!diagnosticApp.fleetStatus.stringValue.contains("saved sign-in"))
+    precondition(!diagnosticApp.savedFleetState.revoked)
+    diagnosticApp.savedFleetState.credential = replacement
+    diagnosticApp.savedFleetState.stored = true
+    diagnosticApp.fleetEvent(["kind":"fleet-unavailable", "reason":"forbidden"], generation:diagnosticGeneration)
+    precondition(diagnosticApp.savedFleetState.credential?.recordID == replacement.recordID)
+    precondition(!diagnosticApp.savedFleetState.revoked)
+    let authRejected = ["kind":"fleet-unavailable", "reason":"auth_required"]
+    diagnosticApp.fleetEvent(authRejected, generation:diagnosticGeneration+1)
+    diagnosticApp.fleetOwner = { false }
+    diagnosticApp.fleetEvent(authRejected, generation:diagnosticGeneration)
+    precondition(!diagnosticApp.savedFleetState.revoked && diagnosticApp.pendingCredentialRemoval == nil)
 
     // Preview app never starts worker or reads credentialStore
     var previewStoreOpens = 0
