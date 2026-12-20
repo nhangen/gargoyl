@@ -58,8 +58,8 @@ EXPECTED_DIGESTS = {
         "git": "643f86a81242779294bd52355060ab4be8efe214",
     },
     "README.md": {
-        "sha256": "55aca4614bec89ce81cb992d3edfc09f59185184132ae9942c47f3c2bca78dc4",
-        "git": "ced6a4aeb1ae68d87fe2d7a345a98fcdbb84e33e",
+        "sha256": "5ca86277c75d8e7fea4b43dc43f90fc3a81de544ac69576595785958857edca6",
+        "git": "9538af130d1ae445018c3eab08887237b942d2de",
     },
     "tools/run_tests.py": {
         "sha256": "522456210ef5c77d9109388e12088ab4695ed203af8f2f491327b8c9a3f9977f",

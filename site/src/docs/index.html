@@ -236,7 +236,7 @@ python tools/build_macos_app.py --output dist --python .venv/bin/python</code></
         <svg class="callout-mark" aria-hidden="true"><use href="#mark"/></svg>
         <div class="callout-text">
           <h2 id="privacy-title">Privacy is part of the schema.</h2>
-          <p>Prompts, completions, credentials, raw logs, customer identifiers, IP addresses and model names are rejected by the v1 contract. No setting turns that off.</p>
+          <p>The v1 contract rejects prompts, completions, credentials, API keys, model names, hostnames, local host labels, operational detail, arbitrary strings, error text, raw command output, raw logs, customer identifiers, and addresses (including IP addresses). No setting turns that off.</p>
         </div>
         <a class="btn btn-ghost" target="_blank" {{doc:contract.md}}>Read the contract</a>
       </aside>

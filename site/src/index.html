@@ -218,7 +218,7 @@ gargoyl monitor</code></pre>
         <article class="principle">
           <div class="principle-text">
             <h3>Privacy by design</h3>
-            <p>Host telemetry stays aggregate and private. A host only sends basic counters like request numbers and uptime tied to an opaque ID. Prompts, completions, API keys, raw logs, customer identifiers, IP addresses, and model names are rejected by the schema, and no setting turns that off.</p>
+            <p>Host telemetry uses an opaque ID and sends only allowlisted observations, such as request counts and uptime. The schema rejects prompts, completions, credentials, API keys, model names, hostnames, local host labels, operational detail, arbitrary strings, error text, raw command output, raw logs, customer identifiers, and addresses (including IP addresses). No setting turns that off.</p>
           </div>
           <figure class="snippet">
             <figcaption>Allowlisted telemetry fields vs rejected private data (example)</figcaption>
