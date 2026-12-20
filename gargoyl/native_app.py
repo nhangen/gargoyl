@@ -1,5 +1,7 @@
 """Build source for an unprivileged native macOS operator shell; no action at import."""
 
+from gargoyl.fleet_session import RETRY_BUDGET
+
 SWIFT = r"""
 import AppKit
 import WebKit
@@ -409,7 +411,7 @@ enum FleetRecoveryDecision: Equatable {
     case none
 }
 
-let kFleetReaderRetryBudget = 5
+let kFleetReaderRetryBudget = __FLEET_READER_RETRY_BUDGET__
 
 func decideFleetRecovery(
     reason: String,
@@ -869,7 +871,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                 case .retry(let delay, let attempt):
                     self.connectFleetButton.isEnabled = false; self.disconnectFleetButton.isEnabled = true
                     let reasonDesc = self.lastFleetReason == "session_busy" ? "Waiting for the previous account reader to close…" : "Recovering account reader with saved sign-in…"
-                    self.fleetStatus.stringValue = "\(reasonDesc) Retrying in \(Int(delay))s (attempt \(attempt)/5). No new grant or provider action."
+                    self.fleetStatus.stringValue = "\(reasonDesc) Retrying in \(Int(delay))s (attempt \(attempt)/\(kFleetReaderRetryBudget)). No new grant or provider action."
                     self.fleetRecoveryTimer?.invalidate()
                     self.fleetRecoveryTimer = Timer.scheduledTimer(withTimeInterval:delay,repeats:false) { [weak self] _ in
                         guard let self=self else { return }
@@ -2120,4 +2122,4 @@ if CommandLine.arguments.contains("--self-test") {
 let application = NSApplication.shared
 let delegate = App(); application.delegate = delegate
 application.run()
-"""
+""".replace("__FLEET_READER_RETRY_BUDGET__", str(RETRY_BUDGET))
