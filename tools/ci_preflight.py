@@ -58,8 +58,8 @@ EXPECTED_DIGESTS = {
         "git": "643f86a81242779294bd52355060ab4be8efe214",
     },
     "README.md": {
-        "sha256": "55aca4614bec89ce81cb992d3edfc09f59185184132ae9942c47f3c2bca78dc4",
-        "git": "ced6a4aeb1ae68d87fe2d7a345a98fcdbb84e33e",
+        "sha256": "5ca86277c75d8e7fea4b43dc43f90fc3a81de544ac69576595785958857edca6",
+        "git": "9538af130d1ae445018c3eab08887237b942d2de",
     },
     "tools/run_tests.py": {
         "sha256": "522456210ef5c77d9109388e12088ab4695ed203af8f2f491327b8c9a3f9977f",
@@ -74,8 +74,8 @@ EXPECTED_DIGESTS = {
         "git": "2996bcb2b028142ffa2b7403854530b7c6d9d759",
     },
     "tools/offline_acceptance_evidence.py": {
-        "sha256": "1447cd6f98336efa34d23e6bfc411d2ae6498c011c7abd0f76aa6b5e8f2c8734",
-        "git": "8dcabdfffcad123a1bb81a07ac2bd011198679b8",
+        "sha256": "92fc096b1dbcc01f921b21799ab5dc1077f1bc906eabd75e3142966b4db3bdec",
+        "git": "468a0519465f4b8bd02aa65f8e7f78c54c0e52b0",
     },
 }
 

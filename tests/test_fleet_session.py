@@ -187,6 +187,26 @@ class FleetSessionTests(unittest.TestCase):
         )
         self.assertIsNone(self.cache.read(NOW))
 
+    def test_auth_rejection_arriving_after_owner_loss_is_discarded(self):
+        for operation in ("begin", "poll", "providers"):
+            with self.subTest(operation=operation):
+                self.setUp()
+                owner_active = True
+
+                def reject(*_):
+                    nonlocal owner_active
+                    owner_active = False
+                    raise FleetError("auth_required")
+
+                getattr(self.client, operation).side_effect = reject
+                run_session(
+                    self.cache, owner=lambda: owner_active, wait=lambda _: None,
+                    send=self.events.append, client=self.client, now=lambda: NOW,
+                    monotonic=lambda: 0,
+                )
+                self.assertFalse(any(e.get("reason") == "auth_required" for e in self.events))
+                self.assertEqual(self.cache.read_lifecycle(NOW)["exit_reason"], "owner_inactive")
+
     def test_scope_refusal_is_specific_and_never_retried(self):
         self.client.begin.side_effect = FleetError("scope_refused")
         run_session(
@@ -217,6 +237,67 @@ class FleetSessionTests(unittest.TestCase):
         value = self.cache.read(NOW)
         self.assertEqual(value["connection"], "auth_required")
         self.assertEqual(value["fetched_at"], NOW)
+
+    def test_forbidden_is_distinct_from_auth_required_and_stops_session(self):
+        # Issue #77: HTTP 403 is classified as `forbidden`, NOT `auth_required`.
+        # The session still stops (no retry), and the preserved connection /
+        # lifecycle exit_reason must be `forbidden` so the native layer keeps the
+        # saved credential (403 does not establish revocation).
+        self.client.providers.side_effect = [response(), FleetError("forbidden")]
+        run_session(
+            self.cache,
+            owner=lambda: True,
+            wait=lambda _: None,
+            send=self.events.append,
+            client=self.client,
+            now=lambda: NOW,
+            monotonic=lambda: 0,
+        )
+        self.assertEqual(self.client.providers.call_count, 2)
+        # Session stopped, not retried.
+        self.assertEqual(self.events[-1], {"kind": "fleet-unavailable", "reason": "forbidden"})
+        value = self.cache.read(NOW)
+        self.assertEqual(value["connection"], "forbidden")
+        # forbidden must never be folded into auth_required.
+        self.assertNotEqual(value["connection"], "auth_required")
+        lifecycle = self.cache.read_lifecycle(NOW)
+        self.assertEqual(lifecycle["exit_reason"], "forbidden")
+        self.assertEqual(lifecycle["status"], "stopped")
+
+    def test_scope_and_expiration_after_a_successful_read_preserve_the_reason(self):
+        for reason in ("scope_refused", "expired"):
+            with self.subTest(reason=reason):
+                self.client.providers.side_effect = [response(), FleetError(reason)]
+                run_session(
+                    self.cache, owner=lambda: True, wait=lambda _: None,
+                    send=self.events.append, client=self.client, now=lambda: NOW,
+                    monotonic=lambda: 0,
+                )
+                self.assertEqual(self.events[-1], {"kind": "fleet-unavailable", "reason": reason})
+                self.assertEqual(self.cache.read(NOW)["connection"], "disconnected")
+                self.assertEqual(self.cache.read_lifecycle(NOW)["exit_reason"], reason)
+
+    def test_failed_inventory_update_does_not_override_observed_forbidden(self):
+        self.client.providers.side_effect = [response(), FleetError("forbidden")]
+        write = self.cache.write
+
+        attempts = []
+
+        def fail_once(value):
+            if value["connection"] == "forbidden" and not attempts:
+                attempts.append(True)
+                raise OSError("fixture write failure")
+            write(value)
+
+        self.cache.write = fail_once
+        run_session(
+            self.cache, owner=lambda: True, wait=lambda _: None,
+            send=self.events.append, client=self.client, now=lambda: NOW,
+            monotonic=lambda: 0,
+        )
+        self.assertEqual(self.events[-1], {"kind": "fleet-unavailable", "reason": "forbidden"})
+        self.assertEqual(attempts, [True])
+        self.assertEqual(self.cache.read_lifecycle(NOW)["exit_reason"], "forbidden")
 
     def test_lost_active_owner_never_starts_account_request(self):
         run_session(
@@ -414,3 +495,83 @@ class FleetSessionTests(unittest.TestCase):
         self.assertEqual(lifecycle["status"], "exited")
         self.assertEqual(lifecycle["exit_reason"], "unknown")
         self.assertIsNone(lifecycle["exit_status"])
+
+    def test_lifecycle_write_failure_emits_fixed_nonsecret_flag(self):
+        # Issue #79: a lifecycle write that raises OSError/ValueError must surface
+        # a fixed, nonsecret diagnostic flag through the bounded pipe, rather than
+        # being swallowed silently. The flag carries NO exception text, path, or
+        # payload — only the fixed kind.
+        from gargoyl.fleet_session import _persist_lifecycle
+
+        # Directly exercise the production helper: the exact code path that the
+        # session calls on every lifecycle write.
+        cache = Mock()
+        cache.write_lifecycle.side_effect = OSError("disk full")
+        events = []
+        _persist_lifecycle(cache, {"status": "running"}, events.append)
+        # The fixed flag is present and carries exactly the fixed, nonsecret shape.
+        self.assertEqual(events, [{"kind": "fleet-lifecycle-write-failed"}])
+        # No secret / exception text leaks into the flag.
+        blob = json.dumps(events)
+        self.assertNotIn("disk full", blob)
+        self.assertNotIn("private-test-token", blob)
+        # And on a successful write, no flag is emitted.
+        ok_cache = Mock()
+        ok_events = []
+        _persist_lifecycle(ok_cache, {"status": "running"}, ok_events.append)
+        ok_cache.write_lifecycle.assert_called_once_with({"status": "running"})
+        self.assertEqual(ok_events, [])
+
+    def test_each_session_lifecycle_write_reports_an_independent_failure(self):
+        statuses = ["starting", "running", "running", "stopped", "stopped"]
+        for failing_write in range(len(statuses)):
+            with self.subTest(failing_write=failing_write):
+                cache = FleetCache(Path(self.temp.name).resolve() / str(failing_write), os.getuid())
+                write = cache.write_lifecycle
+                attempts = []
+                events = []
+                self.client.providers.side_effect = [response(), FleetError("expired")]
+
+                def injected_write(record):
+                    attempts.append(record["status"])
+                    if len(attempts) == failing_write + 1:
+                        raise OSError("private synthetic write error")
+                    write(record)
+
+                cache.write_lifecycle = injected_write
+                run_session(
+                    cache, owner=lambda: True, wait=lambda _: None, send=events.append,
+                    client=self.client, now=lambda: NOW, monotonic=lambda: 0,
+                )
+                self.assertEqual(attempts, statuses)
+                flags = [e for e in events if e.get("kind") == "fleet-lifecycle-write-failed"]
+                self.assertEqual(flags, [{"kind": "fleet-lifecycle-write-failed"}])
+                self.assertIn({"kind": "fleet-unavailable", "reason": "expired"}, events)
+
+    def test_lifecycle_write_failure_flag_does_not_break_session(self):
+        # Issue #79: the diagnostic channel must not itself become a failure mode.
+        # If the lifecycle write fails AND the flag send raises, the helper swallows
+        # the send failure so the session still completes without propagating.
+        from gargoyl.fleet_session import _persist_lifecycle
+
+        cache = Mock()
+        cache.write_lifecycle.side_effect = OSError("disk full")
+
+        sent = []
+
+        def broken_send(_event):
+            sent.append(_event)
+            raise RuntimeError("pipe broken")
+
+        # Must not raise: send failure is swallowed by the diagnostic helper.
+        _persist_lifecycle(cache, {"status": "stopped"}, broken_send)
+        self.assertEqual(sent, [{"kind": "fleet-lifecycle-write-failed"}])
+
+        # And on a successful write, no flag is emitted.
+        cache2 = Mock()
+
+        def collect(_event):
+            pass
+
+        _persist_lifecycle(cache2, {"status": "stopped"}, collect)
+        cache2.write_lifecycle.assert_called_once_with({"status": "stopped"})

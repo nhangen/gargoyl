@@ -197,20 +197,47 @@ class AccountTests(unittest.TestCase):
                 decode_json(body)
             self.assertEqual(str(e.exception), "invalid_data")
 
+    def test_account_client_classifies_rejected_headers_without_reading_the_body(self):
+        from gargoyl.fleet_account import _request
+
+        for status, expected in ((401, "auth_required"), (403, "forbidden")):
+            with self.subTest(status=status):
+                connection = Mock()
+                reply = Mock(status=status, read=Mock(side_effect=TimeoutError))
+                connection.getresponse.return_value = reply
+                with patch("gargoyl.fleet_account.http.client.HTTPSConnection", return_value=connection):
+                    client = AccountClient(transport=BoundedTransport(_request, timeout=1.0))
+                    with self.assertRaises(FleetError) as caught:
+                        client.providers("darkbloom-at-fixture-token-valid-abc")
+                self.assertEqual(caught.exception.reason, expected)
+                reply.read.assert_not_called()
+
     def test_http_status_classification_distinguishes_auth_from_transport_failure(self):
         from gargoyl.fleet_account import _request
 
         token = "darkbloom-at-fixture-token-valid-abc"
 
-        # 401 and 403 map to auth_required
-        for status in (401, 403):
+        # Issue #77: 401 (unauthenticated) maps to auth_required; 403
+        # (forbidden) maps to a distinct forbidden reason and must NOT be
+        # classified as auth_required, because 403 alone does not establish
+        # credential revocation and the native layer must not delete a saved
+        # session on that signal.
+        for status, expected in ((401, "auth_required"), (403, "forbidden")):
             fake_conn = Mock()
             fake_resp = Mock(status=status, read=Mock(return_value=b'{"error": "rejected"}'))
             fake_conn.getresponse.return_value = fake_resp
             with patch("gargoyl.fleet_account.http.client.HTTPSConnection", return_value=fake_conn):
                 with self.assertRaises(FleetError) as ctx:
                     _request("GET", "/v1/me/providers", token=token)
-                self.assertEqual(ctx.exception.reason, "auth_required")
+                self.assertEqual(ctx.exception.reason, expected)
+        # 403 must never be classified auth_required (preserves the saved session).
+        fake_conn = Mock()
+        fake_resp = Mock(status=403, read=Mock(return_value=b'{"error": "forbidden"}'))
+        fake_conn.getresponse.return_value = fake_resp
+        with patch("gargoyl.fleet_account.http.client.HTTPSConnection", return_value=fake_conn):
+            with self.assertRaises(FleetError) as ctx:
+                _request("GET", "/v1/me/providers", token=token)
+            self.assertNotEqual(ctx.exception.reason, "auth_required")
 
         # 500, 502, 503, 504 and unexpected statuses map to unavailable (transient)
         for status in (500, 502, 503, 504):
@@ -236,8 +263,11 @@ class AccountTests(unittest.TestCase):
 
         token = "darkbloom-at-fixture-token-valid-abc"
 
-        # 1. 401/403 with BoundedTransport(_request) maps to auth_required
-        for status in (401, 403):
+        # 1. Issue #77: with BoundedTransport(_request), 401 -> auth_required and
+        # 403 -> forbidden (a distinct, non-revocation reason). This is the
+        # production AccountClient path that the native layer consumes to decide
+        # whether a saved session may be deleted.
+        for status, expected in ((401, "auth_required"), (403, "forbidden")):
             fake_conn = Mock()
             fake_resp = Mock(status=status, read=Mock(return_value=b'{"error": "rejected"}'))
             fake_conn.getresponse.return_value = fake_resp
@@ -245,7 +275,7 @@ class AccountTests(unittest.TestCase):
                 client = AccountClient(transport=BoundedTransport(_request, timeout=1.0))
                 with self.assertRaises(FleetError) as ctx:
                     client.providers(token)
-                self.assertEqual(ctx.exception.reason, "auth_required")
+                self.assertEqual(ctx.exception.reason, expected)
 
         # 2. 500 with BoundedTransport(_request) maps to unavailable
         fake_conn = Mock()

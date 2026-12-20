@@ -82,6 +82,85 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(effective_state(field, "2026-01-01T00:01:01Z"), "stale")
         self.assertEqual(effective_state(field, "2025-12-31T23:59:59Z"), "unknown")
 
+    def test_ttl_semantics_distinguish_missing_reported_unknown_and_expired_observed(self):
+        # Issue #74: the three evidence classes must stay distinct at read time.
+        base = snapshot()["fields"]["daemon_state"]
+
+        # 1. Expired observed evidence: a real value whose TTL lapsed -> stale.
+        self.assertEqual(effective_state(base, "2026-01-01T00:01:01Z"), "stale")
+
+        # 2. Reported-unknown evidence: the producer reported `unknown` (no value);
+        #    TTL expiry must NOT re-label it stale. The producer's "I don't know"
+        #    is preserved as unknown.
+        reported_unknown = dict(base, value=None, state="unknown")
+        self.assertIsNone(reported_unknown["value"])
+        # Fresh read keeps the producer's unknown label...
+        self.assertEqual(effective_state(reported_unknown, "2026-01-01T00:00:30Z"), "unknown")
+        # ...and still keeps it after the TTL has lapsed (not "stale").
+        self.assertEqual(effective_state(reported_unknown, "2026-01-01T00:01:01Z"), "unknown")
+
+        # 3. Reported-blocked evidence is likewise value-less and is never stale.
+        reported_blocked = dict(base, value=None, state="blocked")
+        self.assertEqual(effective_state(reported_blocked, "2026-01-01T00:01:01Z"), "blocked")
+
+        # Future timestamp always reads unknown regardless of reported state.
+        self.assertEqual(effective_state(base, "2025-12-31T23:59:59Z"), "unknown")
+
+    def test_reported_unknown_preserves_value_and_reported_state_through_dashboard(self):
+        # Issue #74: production-path. A host that reports daemon_state as unknown
+        # (no value) must render as unknown (not stale) even after TTL lapses,
+        # while its reported_state and value (None) are preserved.
+        from gargoyl.dashboard import build_dashboard
+
+        unknown_field = {
+            "value": None,
+            "source": "daemon",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "freshness_seconds": 60,
+            "state": "unknown",
+            "sensitivity": "safe",
+        }
+        snap = {
+            "schema_version": 1,
+            "host_id": "00000000-0000-4000-8000-000000000001",
+            "collected_at": "2026-01-01T00:00:00Z",
+            "fields": {"daemon_state": unknown_field},
+        }
+        host = snap["host_id"]
+        # Evaluate well after the 60s TTL has lapsed.
+        dashboard = build_dashboard([snap], [host], "2026-01-01T00:02:00Z")
+        item = dashboard["hosts"][0]["latest"]["daemon_state"][0]
+        self.assertEqual(item["state"], "unknown")
+        self.assertNotEqual(item["state"], "stale")
+        self.assertEqual(item["reported_state"], "unknown")
+        self.assertIsNone(item["value"])
+
+        # Contrast: the same host reporting a real value that expires -> stale,
+        # with the reported value/state preserved.
+        observed_field = dict(unknown_field, value="running", state="observed")
+        snap2 = dict(snap, fields={"daemon_state": observed_field})
+        dashboard2 = build_dashboard([snap2], [host], "2026-01-01T00:02:00Z")
+        item2 = dashboard2["hosts"][0]["latest"]["daemon_state"][0]
+        self.assertEqual(item2["state"], "stale")
+        self.assertEqual(item2["reported_state"], "observed")
+        self.assertEqual(item2["value"], "running")
+
+    def test_missing_host_has_no_reports_and_unknown_labels(self):
+        # Issue #74: an expected host with no report at all is "missing evidence" —
+        # distinct from reported-unknown. It renders unknown · No report and raises
+        # the missing_collector_heartbeat incident, with no metric reports present.
+        from gargoyl.dashboard import build_dashboard
+
+        host = "00000000-0000-4000-8000-000000000009"
+        dashboard = build_dashboard([], [host], "2026-01-01T00:00:00Z")
+        h = dashboard["hosts"][0]
+        self.assertIn("missing_collector_heartbeat", h["incidents"])
+        for metric, items in h["latest"].items():
+            self.assertEqual(items, [], metric)
+        # Cross-source comparisons with no evidence stay unknown.
+        for comparison in h["comparisons"]:
+            self.assertEqual(comparison["state"], "unknown")
+
     def test_duplicate_keys_and_size(self):
         for raw in (b'{"schema_version":1,"schema_version":1}', b" " * 65537):
             with self.assertRaises(PolicyError):

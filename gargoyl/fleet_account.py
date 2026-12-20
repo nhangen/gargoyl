@@ -22,6 +22,7 @@ class FleetError(ValueError):
         if reason not in {
             "unavailable",
             "auth_required",
+            "forbidden",
             "scope_refused",
             "invalid_data",
             "expired",
@@ -106,11 +107,15 @@ def _request(method, path, *, body=None, token=None):
     try:
         c.request(method, path, body=body, headers=headers)
         r = c.getresponse()
+        if r.status == 401:
+            raise FleetError("auth_required")
+        if r.status == 403:
+            raise FleetError("forbidden")
+        if r.status != 200:
+            raise FleetError("unavailable")
         limit = 2_000_000 if path == "/v1/me/providers" else 16384
         payload = r.read(limit + 1)
-        if r.status in {401, 403}:
-            raise FleetError("auth_required")
-        if r.status != 200 or len(payload) > limit:
+        if len(payload) > limit:
             raise FleetError("unavailable")
         return decode_json(payload)
     except (OSError, http.client.HTTPException):

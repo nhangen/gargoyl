@@ -10,8 +10,12 @@ effective label deviates from the hand-computed expectation.
 """
 
 import argparse
+import fcntl
 import json
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 # A script starts with tools/ on sys.path; prioritize this checkout, never a stale
@@ -177,6 +181,14 @@ def write_text(path, text):
         stream.write("\n")
 
 
+class FixtureMarkupError(RuntimeError):
+    pass
+
+
+class OutputInvalidationError(OSError):
+    pass
+
+
 def format_marked_html(page, scenario_name, scenario_matched):
     """Insert OFFLINE FIXTURE SOFTWARE EVIDENCE banner, status, and title into rendered dashboard HTML.
 
@@ -186,15 +198,9 @@ def format_marked_html(page, scenario_name, scenario_matched):
     heading_target = "<h1>Fleet evidence</h1>"
     title_target = "<title>Gargoyl fleet evidence</title>"
     if page.count(heading_target) != 1:
-        raise RuntimeError(
-            f"Expected exactly one {heading_target!r} in {scenario_name}.html, "
-            f"found {page.count(heading_target)}"
-        )
+        raise FixtureMarkupError("Invalid fixture heading.")
     if page.count(title_target) != 1:
-        raise RuntimeError(
-            f"Expected exactly one {title_target!r} in {scenario_name}.html, "
-            f"found {page.count(title_target)}"
-        )
+        raise FixtureMarkupError("Invalid fixture title.")
 
     status = "PASS" if scenario_matched else "FAIL"
     banner_html = (
@@ -206,31 +212,66 @@ def format_marked_html(page, scenario_name, scenario_matched):
 
     marked = page.replace(title_target, replacement_title, 1).replace(heading_target, replacement_heading, 1)
     if MARKER not in marked:
-        raise RuntimeError(f"Marker {MARKER!r} missing after replacement in {scenario_name}.html")
+        raise FixtureMarkupError("Missing offline evidence marker.")
     return marked
 
 
+AGGREGATE = "offline_acceptance_evidence.json"
+
+
 def build_artifacts(out):
-    scenarios, all_matched = {}, True
-    for name, build in SCENARIOS:
-        snapshots, host, evaluated, dashboard, page, records = build()
-        scenario_matched = all(record["matched"] for record in records)
-        marked_page = format_marked_html(page, name, scenario_matched)
-        scenarios[name] = {
-            "scenario": name,
-            "evaluated_at": evaluated,
-            "host_ids": [host],
-            "snapshots": [encode_snapshot(snapshot).decode("utf-8") for snapshot in snapshots],
-            "projected": dashboard,
-            "checks": records,
-            "all_matched": scenario_matched,
-        }
-        all_matched = all_matched and scenario_matched
-        write_text(out / (name + ".html"), marked_page)
-    evidence = {"marker": MARKER, "note": NOTE, "reference_time": REFERENCE_TIME,
-                "scenarios": scenarios, "all_matched": all_matched}
-    write_text(out / "offline_acceptance_evidence.json", json.dumps(
-        evidence, sort_keys=True, separators=(",", ":"), allow_nan=False))
+    names = [name + ".html" for name, _ in SCENARIOS]
+    directory = os.open(out, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        # Remove the old completion marker before changing any public HTML.
+        try:
+            for name in (AGGREGATE, *names):
+                (out / name).unlink(missing_ok=True)
+        except OSError:
+            raise OutputInvalidationError from None
+        return _build_and_publish(out, names)
+    finally:
+        os.close(directory)
+
+
+def _build_and_publish(out, names):
+    staging = Path(tempfile.mkdtemp(prefix=".offline-evidence-staging-", dir=str(out)))
+    published = []
+    try:
+        scenarios, all_matched = {}, True
+        for name, build in SCENARIOS:
+            snapshots, host, evaluated, dashboard, page, records = build()
+            scenario_matched = all(record["matched"] for record in records)
+            marked_page = format_marked_html(page, name, scenario_matched)
+            scenarios[name] = {
+                "scenario": name,
+                "evaluated_at": evaluated,
+                "host_ids": [host],
+                "snapshots": [encode_snapshot(snapshot).decode("utf-8") for snapshot in snapshots],
+                "projected": dashboard,
+                "checks": records,
+                "all_matched": scenario_matched,
+            }
+            all_matched = all_matched and scenario_matched
+            write_text(staging / (name + ".html"), marked_page)
+        evidence = {"marker": MARKER, "note": NOTE, "reference_time": REFERENCE_TIME,
+                    "scenarios": scenarios, "all_matched": all_matched}
+        write_text(staging / AGGREGATE, json.dumps(
+            evidence, sort_keys=True, separators=(",", ":"), allow_nan=False))
+        for name in (*names, AGGREGATE):
+            target = out / name
+            published.append(target)
+            os.replace(staging / name, target)
+    except BaseException:
+        for target in reversed(published):
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     return scenarios, all_matched
 
 
@@ -239,14 +280,26 @@ def main(argv=None):
     parser.add_argument("--out", required=True, help="directory for offline fixture artifacts")
     args = parser.parse_args(argv)
     out = Path(args.out)
-    if out.exists() and not out.is_dir():
-        print("Output path must be a directory; artifacts not written.", file=sys.stderr)
+    # Issue #75: distinguish generation/output errors (exit 2) from label
+    # mismatches (exit 1) so the outcome is unambiguous.
+    try:
+        if out.exists() and not out.is_dir():
+            print("Output path must be a directory; artifacts not written.", file=sys.stderr)
+            return 2
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        print("Output directory unavailable.", file=sys.stderr)
         return 2
     try:
-        out.mkdir(parents=True, exist_ok=True)
         scenarios, all_matched = build_artifacts(out)
-    except (OSError, RuntimeError) as error:
+    except OutputInvalidationError:
+        print("Could not clear existing offline evidence. Output may belong to an earlier run.", file=sys.stderr)
+        return 2
+    except FixtureMarkupError as error:
         print("Offline fixture artifacts unavailable:", error, file=sys.stderr)
+        return 2
+    except Exception:
+        print("Offline fixture artifacts unavailable: generation or publication failed.", file=sys.stderr)
         return 2
     directory = out.resolve()
     if all_matched:

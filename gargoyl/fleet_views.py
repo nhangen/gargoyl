@@ -226,6 +226,8 @@ def render_fleet(
     ))
     local_body += ('<dl class="facts">' + "".join("<div><dt>" + e(k) + "</dt><dd>" + v + "</dd></div>" for k, v in facts)
                    + "</dl></section>")
+    forbidden_text = "Darkbloom refused the request (HTTP 403) without establishing credential revocation."
+    lifecycle_reason = lifecycle.get("exit_reason") if lifecycle is not None else None
     if inventory is None:
         if preview:
             body += (
@@ -233,6 +235,11 @@ def render_fleet(
                 "live account connection and saved-session recovery are disabled in preview mode. "
                 "No provider grant fallback is accepted.</p>"
                 '<p class="muted">This is not an empty fleet result. Other machines have not been queried.</p></section>'
+            )
+        elif lifecycle_reason == "forbidden":
+            body += (
+                "<section id='fleet-overview'><h2>Account inventory unavailable</h2><p>"
+                + forbidden_text + " Connect again to confirm scope.</p></section>"
             )
         else:
             body += (
@@ -285,11 +292,15 @@ def render_fleet(
                         "These are cached records; reopening Gargoyl will resume collection if a saved sign-in exists. "
                         "Heartbeat timestamps are historical evidence."
                     )
+                elif reason == "forbidden":
+                    warn_text = forbidden_text + " Connect again to confirm scope. These are cached records."
                 elif reason == "auth_required" or inventory["connection"] == "auth_required":
                     warn_text = (
-                        "Account authorization was rejected (HTTP 401/403). Connect fleet to approve a new read-only session. "
+                        "Account authorization was rejected. Connect fleet to approve a new read-only session. "
                         "These are cached records. Heartbeat timestamps are historical evidence."
                     )
+                elif inventory["connection"] == "forbidden":
+                    warn_text = forbidden_text + " Connect again to confirm scope. These are cached records."
                 elif reason == "retry_exhausted" or lifecycle.get("status") == "terminal_failure":
                     warn_text = (
                         "Account reader recovery stopped after reaching retry budget. "
@@ -313,9 +324,11 @@ def render_fleet(
                 )
             elif inventory["connection"] == "auth_required":
                 warn_text = (
-                    "Account authorization was rejected (HTTP 401/403). Connect fleet to approve a new read-only session. "
+                    "Account authorization was rejected. Connect fleet to approve a new read-only session. "
                     "These are cached records. Heartbeat timestamps are historical evidence."
                 )
+            elif inventory["connection"] == "forbidden":
+                warn_text = forbidden_text + " Connect again to confirm scope. These are cached records."
             elif lifecycle is not None and lifecycle.get("status") == "starting":
                 warn_text = (
                     "Account reader is starting. "

@@ -1,5 +1,7 @@
 """Build source for an unprivileged native macOS operator shell; no action at import."""
 
+from gargoyl.fleet_session import RETRY_BUDGET
+
 SWIFT = r"""
 import AppKit
 import WebKit
@@ -409,6 +411,8 @@ enum FleetRecoveryDecision: Equatable {
     case none
 }
 
+let kFleetReaderRetryBudget = __FLEET_READER_RETRY_BUDGET__
+
 func decideFleetRecovery(
     reason: String,
     retryCount: Int,
@@ -419,13 +423,16 @@ func decideFleetRecovery(
     ownerActive: Bool
 ) -> FleetRecoveryDecision {
     guard generationMatch, !preview, ownerActive else { return .none }
-    if ["auth_required", "scope_refused", "expired"].contains(reason) {
+    // Issue #77: forbidden is a distinct non-retriable signal (the server refused
+    // without establishing revocation); it must not be retried and must not
+    // delete a saved session.
+    if ["auth_required", "forbidden", "scope_refused", "expired"].contains(reason) {
         return .none
     }
     guard let expires = savedExpires, expires > now else {
         return .none
     }
-    if retryCount < 5 {
+    if retryCount < kFleetReaderRetryBudget {
         let attempt = retryCount + 1
         let delay: Double = reason == "session_busy" ? 3.0 : min(60.0, 3.0 * pow(2.0, Double(retryCount)))
         return .retry(delay: delay, attempt: attempt)
@@ -458,6 +465,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     var approvalTimer: Timer?
     var exportData: Data?
     let fleetStatus = NSTextField(wrappingLabelWithString:"Account fleet not connected. This Mac’s local collection is separate.")
+    let fleetLifecycleStatus = NSTextField(wrappingLabelWithString:"")
     #if GARGOYL_NATIVE_TESTS
     var readRemember:()->Bool = { false }
     var writeRemember:(Bool)->Void = { _ in }
@@ -570,11 +578,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         config.websiteDataStore = .nonPersistent()
         web = WKWebView(frame:.zero,configuration:config); web.navigationDelegate = self; web.uiDelegate = self
         // Native messages sit in a quiet status area under the page instead of above it.
-        for field in [fleetStatus,status] {
+        fleetLifecycleStatus.isHidden = fleetLifecycleStatus.stringValue.isEmpty
+        for field in [fleetStatus,fleetLifecycleStatus,status] {
             field.font = NSFont.systemFont(ofSize:NSFont.smallSystemFontSize); field.textColor = .secondaryLabelColor
             field.translatesAutoresizingMaskIntoConstraints = false
         }
-        let statusArea = NSStackView(views:[fleetStatus,status]); statusArea.orientation = .vertical; statusArea.alignment = .leading; statusArea.spacing = 2
+        let statusArea = NSStackView(views:[fleetStatus,fleetLifecycleStatus,status]); statusArea.orientation = .vertical; statusArea.alignment = .leading; statusArea.spacing = 2
         statusArea.translatesAutoresizingMaskIntoConstraints = false; web.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(web); content.addSubview(statusArea)
         NSLayoutConstraint.activate([
@@ -582,7 +591,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             web.heightAnchor.constraint(greaterThanOrEqualToConstant:300),
             statusArea.topAnchor.constraint(equalTo:web.bottomAnchor,constant:6),statusArea.leadingAnchor.constraint(equalTo:content.leadingAnchor,constant:12),
             statusArea.trailingAnchor.constraint(equalTo:content.trailingAnchor,constant:-12),statusArea.bottomAnchor.constraint(equalTo:content.bottomAnchor,constant:-8),
-            fleetStatus.widthAnchor.constraint(equalTo:statusArea.widthAnchor),status.widthAnchor.constraint(equalTo:statusArea.widthAnchor)
+            fleetStatus.widthAnchor.constraint(equalTo:statusArea.widthAnchor),fleetLifecycleStatus.widthAnchor.constraint(equalTo:statusArea.widthAnchor),status.widthAnchor.constraint(equalTo:statusArea.widthAnchor)
         ])
         window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
         accountTitleTimer = Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in self?.syncAccountTitle(); self?.window.toolbar?.validateVisibleItems() }
@@ -825,6 +834,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         if remember && keychainBusy { show("Remember is unavailable while another Keychain operation is pending. Try again when it finishes."); return }
         fleetRecoveryTimer?.invalidate(); fleetRecoveryTimer = nil
         fleetRetryCount=retryCount; lastFleetReason=""
+        if retryCount == 0 {
+            fleetLifecycleStatus.stringValue = ""
+            fleetLifecycleStatus.isHidden = true
+        }
         savedFleetState=FleetSavedSessionState(); savedFleetState.credential=restored; savedFleetState.stored = (restored != nil) ? self.readRemember() : false
         fleetGeneration += 1; let generation = fleetGeneration; fleetAuthPresented = false
         rememberCurrentFleet=remember; fleetCredentialGate=FleetCredentialGate()
@@ -858,7 +871,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                 case .retry(let delay, let attempt):
                     self.connectFleetButton.isEnabled = false; self.disconnectFleetButton.isEnabled = true
                     let reasonDesc = self.lastFleetReason == "session_busy" ? "Waiting for the previous account reader to close…" : "Recovering account reader with saved sign-in…"
-                    self.fleetStatus.stringValue = "\(reasonDesc) Retrying in \(Int(delay))s (attempt \(attempt)/5). No new grant or provider action."
+                    self.fleetStatus.stringValue = "\(reasonDesc) Retrying in \(Int(delay))s (attempt \(attempt)/\(kFleetReaderRetryBudget)). No new grant or provider action."
                     self.fleetRecoveryTimer?.invalidate()
                     self.fleetRecoveryTimer = Timer.scheduledTimer(withTimeInterval:delay,repeats:false) { [weak self] _ in
                         guard let self=self else { return }
@@ -1026,7 +1039,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         } else if kind == "fleet-updated", let count = value["count"] as? Int, count >= 0 && count <= 256 {
             fleetStatus.stringValue = "Account API returned \(count) provider records. Reports are not independent remote process checks."
             if accountView(viewSelection.selected) { refresh() }
+        } else if kind == "fleet-lifecycle-write-failed" {
+            guard generation == fleetGeneration, !previewOnly, fleetOwner() else { return }
+            fleetLifecycleStatus.stringValue = "Could not save account reader status. Cached lifecycle evidence may be out of date."
+            fleetLifecycleStatus.isHidden = false
         } else if kind == "fleet-unavailable" {
+            guard generation == fleetGeneration, !previewOnly, fleetOwner() else { return }
             dismissFleetAuthorization()
             let reason = value["reason"] as? String ?? "unavailable"
             lastFleetReason=reason
@@ -1034,7 +1052,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                 savedFleetState.revoked=true
                 if savedFleetState.stored, let credential=savedFleetState.credential { queueCredentialRemoval(.matching(credential)) }
             }
-            let reasons = ["session_busy":"Another local account reader is still closing. A saved read-only session may resume after it exits.","scope_refused":"Darkbloom did not confirm the read-only scope. Provider-control fallback was refused.","auth_required":"Account authorization is unavailable. Connect again to resume read-only collection.","invalid_data":"Account inventory could not be validated. No substitute fleet or health verdict is shown.","expired":"Account connection expired. Connect again; no credential was saved."]
+            let reasons = ["session_busy":"Another local account reader is still closing. A saved read-only session may resume after it exits.","scope_refused":"Darkbloom did not confirm the read-only scope. Provider-control fallback was refused.","auth_required":"Account authorization is unavailable. Connect again to resume read-only collection.","forbidden":"Darkbloom refused this request (HTTP 403). Connect again to confirm scope.","invalid_data":"Account inventory could not be validated. No substitute fleet or health verdict is shown.","expired":"Account connection expired. Connect again; no credential was saved."]
             fleetStatus.stringValue = reasons[reason] ?? "Account collection unavailable. Cached reports are not current health evidence."
             if accountView(viewSelection.selected) { refresh() }
         }
@@ -1942,7 +1960,7 @@ if CommandLine.arguments.contains("--self-test") {
     precondition(decideFleetRecovery(reason: "", retryCount: 0, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: false) == .none)
 
     // 4. Auth/scope/expired causes .none
-    for r in ["auth_required", "scope_refused", "expired"] {
+    for r in ["auth_required", "forbidden", "scope_refused", "expired"] {
         precondition(decideFleetRecovery(reason: r, retryCount: 0, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .none)
     }
 
@@ -1952,20 +1970,49 @@ if CommandLine.arguments.contains("--self-test") {
 
     // 6. Exponential backoff progression for attempts 0..4 (capped at 60s)
     let expectedDelays: [Double] = [3.0, 6.0, 12.0, 24.0, 48.0]
-    for count in 0..<5 {
+    for count in 0..<min(kFleetReaderRetryBudget, expectedDelays.count) {
         let dec = decideFleetRecovery(reason: "unavailable", retryCount: count, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true)
         precondition(dec == .retry(delay: expectedDelays[count], attempt: count + 1))
     }
 
     // 7. session_busy uses fixed 3.0s delay regardless of attempt
-    for count in 0..<5 {
+    for count in 0..<kFleetReaderRetryBudget {
         let dec = decideFleetRecovery(reason: "session_busy", retryCount: count, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true)
         precondition(dec == .retry(delay: 3.0, attempt: count + 1))
     }
 
-    // 8. 6th attempt (retryCount == 5) reaches .terminal
-    precondition(decideFleetRecovery(reason: "unavailable", retryCount: 5, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
-    precondition(decideFleetRecovery(reason: "session_busy", retryCount: 5, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
+    precondition(decideFleetRecovery(reason: "unavailable", retryCount: kFleetReaderRetryBudget, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
+    precondition(decideFleetRecovery(reason: "session_busy", retryCount: kFleetReaderRetryBudget, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .terminal)
+
+    let diagnosticApp = App()
+    diagnosticApp.previewOverride = false
+    diagnosticApp.fleetOwner = { false }
+    let diagnosticGeneration = diagnosticApp.fleetGeneration
+    let failureEvent = ["kind":"fleet-lifecycle-write-failed", "detail":"fixture-private-text"]
+    diagnosticApp.fleetEvent(failureEvent, generation:diagnosticGeneration)
+    precondition(diagnosticApp.fleetLifecycleStatus.stringValue.isEmpty)
+    diagnosticApp.fleetOwner = { true }
+    diagnosticApp.fleetEvent(failureEvent, generation:diagnosticGeneration+1)
+    precondition(diagnosticApp.fleetLifecycleStatus.stringValue.isEmpty)
+    diagnosticApp.fleetEvent(failureEvent, generation:diagnosticGeneration)
+    diagnosticApp.fleetEvent(["kind":"fleet-connected"], generation:diagnosticGeneration)
+    precondition(!diagnosticApp.fleetLifecycleStatus.isHidden)
+    precondition(diagnosticApp.fleetLifecycleStatus.stringValue == "Could not save account reader status. Cached lifecycle evidence may be out of date.")
+    precondition(diagnosticApp.viewSelection.select("tools"))
+    diagnosticApp.fleetEvent(["kind":"fleet-unavailable", "reason":"forbidden"], generation:diagnosticGeneration)
+    precondition(diagnosticApp.fleetStatus.stringValue.contains("HTTP 403"))
+    precondition(!diagnosticApp.fleetStatus.stringValue.contains("saved sign-in"))
+    precondition(!diagnosticApp.savedFleetState.revoked)
+    diagnosticApp.savedFleetState.credential = replacement
+    diagnosticApp.savedFleetState.stored = true
+    diagnosticApp.fleetEvent(["kind":"fleet-unavailable", "reason":"forbidden"], generation:diagnosticGeneration)
+    precondition(diagnosticApp.savedFleetState.credential?.recordID == replacement.recordID)
+    precondition(!diagnosticApp.savedFleetState.revoked)
+    let authRejected = ["kind":"fleet-unavailable", "reason":"auth_required"]
+    diagnosticApp.fleetEvent(authRejected, generation:diagnosticGeneration+1)
+    diagnosticApp.fleetOwner = { false }
+    diagnosticApp.fleetEvent(authRejected, generation:diagnosticGeneration)
+    precondition(!diagnosticApp.savedFleetState.revoked && diagnosticApp.pendingCredentialRemoval == nil)
 
     // Preview app never starts worker or reads credentialStore
     var previewStoreOpens = 0
@@ -2075,4 +2122,4 @@ if CommandLine.arguments.contains("--self-test") {
 let application = NSApplication.shared
 let delegate = App(); application.delegate = delegate
 application.run()
-"""
+""".replace("__FLEET_READER_RETRY_BUDGET__", str(RETRY_BUDGET))

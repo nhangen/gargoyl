@@ -11,7 +11,14 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from gargoyl.fleet_session import RETRY_BUDGET
 from gargoyl.native_app import SWIFT
+
+
+class NativeSourceTests(unittest.TestCase):
+    def test_embedded_swift_uses_the_python_reader_budget(self):
+        self.assertIn(f"let kFleetReaderRetryBudget = {RETRY_BUDGET}\n", SWIFT)
+        self.assertIn(r"attempt \(attempt)/\(kFleetReaderRetryBudget)", SWIFT)
 
 
 @unittest.skipUnless(

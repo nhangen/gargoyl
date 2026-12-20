@@ -90,14 +90,36 @@ class FleetViewTests(unittest.TestCase):
         self.assertIn("Read-only preview mode", empty_page)
         self.assertNotIn("Connect fleet…", empty_page)
 
+    def test_forbidden_lifecycle_takes_precedence_over_missing_or_cached_inventory(self):
+        lifecycle = {"status": "stopped", "exit_reason": "forbidden"}
+        stale = normalize_inventory(response(), NOW)
+        stale["connection"] = "auth_required"
+        for inventory in (None, stale):
+            with self.subTest(inventory_present=inventory is not None):
+                page = render_view("fleet", None, None, inventory=inventory, now=NOW, lifecycle=lifecycle)
+                self.assertIn("HTTP 403", page)
+                self.assertNotIn("Account authorization was rejected.", page)
+                self.assertNotIn("Your saved sign-in", page)
+
     def test_lifecycle_diagnostics_distinguish_gui_loss_transient_and_auth_failure(self):
         value = normalize_inventory(response(), NOW)
 
-        # 1. Genuinely established auth failure
+        # 1. Genuinely established auth failure (HTTP 401 only)
         value["connection"] = "auth_required"
         auth_page = render_view("fleet", None, None, inventory=value, now=NOW)
-        self.assertIn("Account authorization was rejected (HTTP 401/403)", auth_page)
+        self.assertIn("Account authorization was rejected.", auth_page)
+        self.assertNotIn("HTTP 401", auth_page)
+        self.assertNotIn("HTTP 403", auth_page)
         self.assertIn("auth_required", auth_page)
+
+        # 1b. Issue #77: HTTP 403 is a distinct forbidden signal that preserves
+        # the saved sign-in (must NOT be rendered as a 401 auth rejection).
+        value["connection"] = "forbidden"
+        forb_page = render_view("fleet", None, None, inventory=value, now=NOW)
+        self.assertIn("HTTP 403", forb_page)
+        self.assertIn("without establishing credential revocation", forb_page)
+        self.assertNotIn("Your saved sign-in", forb_page)
+        self.assertNotIn("auth_required", forb_page)
 
         # 2. Transient failure: communication error, collection retrying
         value["connection"] = "unavailable"
