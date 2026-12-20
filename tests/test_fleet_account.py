@@ -197,6 +197,21 @@ class AccountTests(unittest.TestCase):
                 decode_json(body)
             self.assertEqual(str(e.exception), "invalid_data")
 
+    def test_account_client_classifies_rejected_headers_without_reading_the_body(self):
+        from gargoyl.fleet_account import _request
+
+        for status, expected in ((401, "auth_required"), (403, "forbidden")):
+            with self.subTest(status=status):
+                connection = Mock()
+                reply = Mock(status=status, read=Mock(side_effect=TimeoutError))
+                connection.getresponse.return_value = reply
+                with patch("gargoyl.fleet_account.http.client.HTTPSConnection", return_value=connection):
+                    client = AccountClient(transport=BoundedTransport(_request, timeout=1.0))
+                    with self.assertRaises(FleetError) as caught:
+                        client.providers("darkbloom-at-fixture-token-valid-abc")
+                self.assertEqual(caught.exception.reason, expected)
+                reply.read.assert_not_called()
+
     def test_http_status_classification_distinguishes_auth_from_transport_failure(self):
         from gargoyl.fleet_account import _request
 

@@ -164,11 +164,23 @@ def _run_session(
         "retry_count": retry_count,
         "retry_budget": retry_budget,
     }
-    _persist_lifecycle(cache, lifecycle_record, send)
-    try:
+
+    def require_active():
         wait(0)
         if not owner():
-            raise SessionClosed
+            raise SessionClosed("owner_inactive")
+
+    def record_close(closed):
+        if not owner() or closed.reason == "owner_inactive":
+            lifecycle_record["exit_reason"] = "owner_inactive"
+        elif closed.reason in {"intentional_disconnect", "intentional_quit"}:
+            lifecycle_record["exit_reason"] = closed.reason
+        elif lifecycle_record["exit_reason"] == "none":
+            lifecycle_record["exit_reason"] = "pipe_eof"
+
+    _persist_lifecycle(cache, lifecycle_record, send)
+    try:
+        require_active()
         if (
             type(session_seconds) not in {int, float}
             or not math.isfinite(session_seconds)
@@ -184,7 +196,7 @@ def _run_session(
         token = initial_token
         if token is None:
             pending = client.begin()
-            wait(0)
+            require_active()
             send(
                 dict(
                     kind="fleet-authorization",
@@ -201,19 +213,17 @@ def _run_session(
         # Only explicit native Remember mode may transfer a fresh scoped credential
         # over the trusted private pipe, after its first successful fleet read.
         pending = None
-        wait(0)
+        require_active()
         send(dict(kind="fleet-connected"))
         lifecycle_record["status"] = "running"
         lifecycle_record["observed_at"] = now()
         _persist_lifecycle(cache, lifecycle_record, send)
         failures = 0
         while monotonic() < end:
-            wait(0)
-            if not owner():
-                raise SessionClosed
+            require_active()
             try:
                 raw = client.providers(token)
-                wait(0)
+                require_active()
                 if monotonic() >= end:
                     send(dict(kind="fleet-unavailable", reason="expired"))
                     lifecycle_record["exit_reason"] = "expired"
@@ -226,9 +236,7 @@ def _run_session(
                 lifecycle_record["exit_reason"] = "none"
                 _persist_lifecycle(cache, lifecycle_record, send)
                 if remember and not credential_sent:
-                    wait(0)
-                    if not owner():
-                        raise SessionClosed
+                    require_active()
                     credential_sent = True
                     send(
                         dict(
@@ -246,29 +254,21 @@ def _run_session(
                     )
                 )
             except FleetError as e:
+                require_active()
                 if inventory is not None:
-                    # Issue #77: preserve the specific terminal reason (including
-                    # the distinct `forbidden`) in the inventory connection field
-                    # so the view/native layers can tell forbidden apart from
-                    # auth_required. Transient failures stay `unavailable`.
-                    connection = (
-                        "unavailable"
-                        if e.reason == "unavailable"
-                        else e.reason
-                    )
+                    connection = e.reason if e.reason in {
+                        "unavailable", "auth_required", "forbidden"
+                    } else "disconnected"
                     inventory = dict(inventory, connection=connection)
-                    cache.write(inventory)
+                    try:
+                        cache.write(inventory)
+                    except (OSError, ValueError):
+                        # Cache I/O cannot replace a known account outcome.
+                        pass
                 if e.reason == "unavailable":
                     lifecycle_record["status"] = "transient_failure"
                     lifecycle_record["observed_at"] = now()
-                elif e.reason == "auth_required":
-                    lifecycle_record["status"] = "stopped"
-                    lifecycle_record["exit_reason"] = "auth_required"
-                    lifecycle_record["observed_at"] = now()
-                elif e.reason in {"scope_refused", "expired", "forbidden"}:
-                    # Issue #77: forbidden is a distinct non-revocation signal; the
-                    # session stops with its own exit_reason so the native layer can
-                    # preserve the saved credential.
+                elif e.reason in {"auth_required", "scope_refused", "expired", "forbidden"}:
                     lifecycle_record["status"] = "stopped"
                     lifecycle_record["exit_reason"] = e.reason
                     lifecycle_record["observed_at"] = now()
@@ -285,13 +285,17 @@ def _run_session(
         send(dict(kind="fleet-unavailable", reason="expired"))
         lifecycle_record["exit_reason"] = "expired"
     except SessionClosed as closed:
-        if not owner():
-            lifecycle_record["exit_reason"] = "owner_inactive"
-        elif closed.reason in {"intentional_disconnect", "intentional_quit"}:
-            lifecycle_record["exit_reason"] = closed.reason
-        elif lifecycle_record.get("exit_reason") == "none":
-            lifecycle_record["exit_reason"] = "pipe_eof"
+        record_close(closed)
     except (FleetError, OSError, ValueError) as error:
+        if isinstance(error, FleetError):
+            try:
+                require_active()
+            except SessionClosed as closed:
+                record_close(closed)
+                return
+            except (OSError, ValueError):
+                record_close(SessionClosed("pipe_eof"))
+                return
         if lifecycle_record.get("exit_reason") == "none":
             if isinstance(error, FleetError):
                 lifecycle_record["exit_reason"] = (

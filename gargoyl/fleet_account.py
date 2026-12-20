@@ -107,21 +107,15 @@ def _request(method, path, *, body=None, token=None):
     try:
         c.request(method, path, body=body, headers=headers)
         r = c.getresponse()
-        limit = 2_000_000 if path == "/v1/me/providers" else 16384
-        payload = r.read(limit + 1)
-        # Issue #77: 401 (unauthenticated) and 403 (forbidden) are distinct.
-        # 401 establishes the credential is unauthenticated/revoked, so the
-        # native layer may treat the saved session as revoked. 403 alone does not
-        # establish revocation (e.g. scope/IP/owner restrictions), so it is
-        # classified as `forbidden` and the native layer must NOT delete a saved
-        # session on that signal. 5xx and other non-200 statuses stay
-        # `unavailable`; the observed status is not turned into an invented
-        # revocation cause.
         if r.status == 401:
             raise FleetError("auth_required")
         if r.status == 403:
             raise FleetError("forbidden")
-        if r.status != 200 or len(payload) > limit:
+        if r.status != 200:
+            raise FleetError("unavailable")
+        limit = 2_000_000 if path == "/v1/me/providers" else 16384
+        payload = r.read(limit + 1)
+        if len(payload) > limit:
             raise FleetError("unavailable")
         return decode_json(payload)
     except (OSError, http.client.HTTPException):

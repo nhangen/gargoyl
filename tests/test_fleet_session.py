@@ -187,6 +187,26 @@ class FleetSessionTests(unittest.TestCase):
         )
         self.assertIsNone(self.cache.read(NOW))
 
+    def test_auth_rejection_arriving_after_owner_loss_is_discarded(self):
+        for operation in ("begin", "poll", "providers"):
+            with self.subTest(operation=operation):
+                self.setUp()
+                owner_active = True
+
+                def reject(*_):
+                    nonlocal owner_active
+                    owner_active = False
+                    raise FleetError("auth_required")
+
+                getattr(self.client, operation).side_effect = reject
+                run_session(
+                    self.cache, owner=lambda: owner_active, wait=lambda _: None,
+                    send=self.events.append, client=self.client, now=lambda: NOW,
+                    monotonic=lambda: 0,
+                )
+                self.assertFalse(any(e.get("reason") == "auth_required" for e in self.events))
+                self.assertEqual(self.cache.read_lifecycle(NOW)["exit_reason"], "owner_inactive")
+
     def test_scope_refusal_is_specific_and_never_retried(self):
         self.client.begin.side_effect = FleetError("scope_refused")
         run_session(
@@ -243,6 +263,41 @@ class FleetSessionTests(unittest.TestCase):
         lifecycle = self.cache.read_lifecycle(NOW)
         self.assertEqual(lifecycle["exit_reason"], "forbidden")
         self.assertEqual(lifecycle["status"], "stopped")
+
+    def test_scope_and_expiration_after_a_successful_read_preserve_the_reason(self):
+        for reason in ("scope_refused", "expired"):
+            with self.subTest(reason=reason):
+                self.client.providers.side_effect = [response(), FleetError(reason)]
+                run_session(
+                    self.cache, owner=lambda: True, wait=lambda _: None,
+                    send=self.events.append, client=self.client, now=lambda: NOW,
+                    monotonic=lambda: 0,
+                )
+                self.assertEqual(self.events[-1], {"kind": "fleet-unavailable", "reason": reason})
+                self.assertEqual(self.cache.read(NOW)["connection"], "disconnected")
+                self.assertEqual(self.cache.read_lifecycle(NOW)["exit_reason"], reason)
+
+    def test_failed_inventory_update_does_not_override_observed_forbidden(self):
+        self.client.providers.side_effect = [response(), FleetError("forbidden")]
+        write = self.cache.write
+
+        attempts = []
+
+        def fail_once(value):
+            if value["connection"] == "forbidden" and not attempts:
+                attempts.append(True)
+                raise OSError("fixture write failure")
+            write(value)
+
+        self.cache.write = fail_once
+        run_session(
+            self.cache, owner=lambda: True, wait=lambda _: None,
+            send=self.events.append, client=self.client, now=lambda: NOW,
+            monotonic=lambda: 0,
+        )
+        self.assertEqual(self.events[-1], {"kind": "fleet-unavailable", "reason": "forbidden"})
+        self.assertEqual(attempts, [True])
+        self.assertEqual(self.cache.read_lifecycle(NOW)["exit_reason"], "forbidden")
 
     def test_lost_active_owner_never_starts_account_request(self):
         run_session(

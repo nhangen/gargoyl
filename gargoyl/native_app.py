@@ -1037,6 +1037,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             fleetStatus.stringValue = "Account API returned \(count) provider records. Reports are not independent remote process checks."
             if accountView(viewSelection.selected) { refresh() }
         } else if kind == "fleet-unavailable" {
+            guard generation == fleetGeneration, !previewOnly, fleetOwner() else { return }
             dismissFleetAuthorization()
             let reason = value["reason"] as? String ?? "unavailable"
             lastFleetReason=reason
@@ -1044,7 +1045,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                 savedFleetState.revoked=true
                 if savedFleetState.stored, let credential=savedFleetState.credential { queueCredentialRemoval(.matching(credential)) }
             }
-            let reasons = ["session_busy":"Another local account reader is still closing. A saved read-only session may resume after it exits.","scope_refused":"Darkbloom did not confirm the read-only scope. Provider-control fallback was refused.","auth_required":"Account authorization is unavailable. Connect again to resume read-only collection.","forbidden":"Darkbloom refused this request without establishing credential revocation. Your saved sign-in is preserved; connect again to confirm scope.","invalid_data":"Account inventory could not be validated. No substitute fleet or health verdict is shown.","expired":"Account connection expired. Connect again; no credential was saved."]
+            let reasons = ["session_busy":"Another local account reader is still closing. A saved read-only session may resume after it exits.","scope_refused":"Darkbloom did not confirm the read-only scope. Provider-control fallback was refused.","auth_required":"Account authorization is unavailable. Connect again to resume read-only collection.","forbidden":"Darkbloom refused this request (HTTP 403). Connect again to confirm scope.","invalid_data":"Account inventory could not be validated. No substitute fleet or health verdict is shown.","expired":"Account connection expired. Connect again; no credential was saved."]
             fleetStatus.stringValue = reasons[reason] ?? "Account collection unavailable. Cached reports are not current health evidence."
             if accountView(viewSelection.selected) { refresh() }
         }
@@ -1952,7 +1953,7 @@ if CommandLine.arguments.contains("--self-test") {
     precondition(decideFleetRecovery(reason: "", retryCount: 0, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: false) == .none)
 
     // 4. Auth/scope/expired causes .none
-    for r in ["auth_required", "scope_refused", "expired"] {
+    for r in ["auth_required", "forbidden", "scope_refused", "expired"] {
         precondition(decideFleetRecovery(reason: r, retryCount: 0, preview: false, generationMatch: true, savedExpires: validExpiry, now: nowVal, ownerActive: true) == .none)
     }
 
