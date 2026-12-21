@@ -1,4 +1,5 @@
 import copy
+import json
 import os
 import stat
 import tempfile
@@ -159,3 +160,23 @@ class AliasTests(unittest.TestCase):
             )
             self.assertEqual(provider["display"], "Mac Studio (2022, M1 Max)")
             self.assertEqual(provider["alias"], "")
+
+
+    def test_large_alias_inventory_omits_duplicate_source_labels(self):
+        raw = response()
+        provider = raw["providers"][0]
+        raw["providers"] = [
+            dict(provider, id="Ж" * 126 + chr(0x410 + n // 32) + chr(0x410 + n % 32),
+                 name="Ж" * 128)
+            for n in range(256)
+        ]
+        raw["total_count"] = 256
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            (home / "Library/Application Support").mkdir(parents=True)
+            cache = FleetCache(home / "Library/Application Support/Gargoyl", os.getuid())
+            cache.write(normalize_inventory(raw, NOW))
+            event = alias_inventory(home, NOW)
+            self.assertEqual(len(event["providers"]), 256)
+            self.assertLess(len(json.dumps(event, separators=(",", ":")).encode()), 600_000)
+            self.assertTrue(all("display" not in row for row in event["providers"]))

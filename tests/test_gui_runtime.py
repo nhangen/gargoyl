@@ -405,7 +405,7 @@ class MonitorControlTests(unittest.TestCase):
             cache.write(normalize_inventory(response(), "2026-11-01T00:00:00Z"))
             fleet_file = cache_dir / "fleet.json"
             self.assertTrue(fleet_file.exists())
-            before = fleet_file.read_bytes()
+            before = {p.name: p.read_bytes() for p in cache_dir.iterdir()}
 
             # Fake clock far past the 24h retention window; exercise the real
             # native_view so it resolves the inventory through the read-only path.
@@ -425,7 +425,17 @@ class MonitorControlTests(unittest.TestCase):
             self.assertIn("Account inventory unavailable", result["html"])
             self.assertNotIn("Fixture Mac", result["html"])
             self.assertTrue(fleet_file.exists())
-            self.assertEqual(fleet_file.read_bytes(), before)
+            self.assertEqual({p.name: p.read_bytes() for p in cache_dir.iterdir()}, before)
+
+            with (
+                patch.object(gr, "owner_home", return_value=tmp_path),
+                patch("gargoyl.fleet_state.utc_now", return_value="2026-12-31T00:00:00Z"),
+                patch.dict(os.environ, {}, clear=True),
+            ):
+                normal = native_view("fleet")
+
+            self.assertNotIn("Fixture Mac", normal["html"])
+            self.assertFalse(fleet_file.exists())
 
 
 class PreviewFleetRefusalTests(unittest.TestCase):

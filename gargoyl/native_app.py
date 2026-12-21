@@ -181,6 +181,17 @@ func aliasPickerTitle(_ row: [String:String]) -> String {
     return [name, id].joined(separator: " · ")
 }
 
+func aliasPickerMenu(_ rows: [[String:String]]) -> NSMenu {
+    let menu = NSMenu()
+    menu.autoenablesItems = false
+    for row in rows {
+        let item = NSMenuItem(title: aliasPickerTitle(row), action: nil, keyEquivalent: "")
+        item.representedObject = row["id"]
+        menu.addItem(item)
+    }
+    return menu
+}
+
 func aliasRows(_ value:[String:Any]) -> [[String:String]]? {
     guard Set(value.keys) == Set(["kind","providers"]), value["kind"] as? String == "fleet-alias-list",
           let rows = value["providers"] as? [[String:String]], !rows.isEmpty, rows.count <= 256,
@@ -796,7 +807,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         guard ownerForAlias() else { return }
         aliasOptions=rows
         let picker=NSPopUpButton(frame:NSRect(x:0,y:0,width:540,height:30))
-        picker.addItems(withTitles:rows.map(aliasPickerTitle))
+        picker.menu = aliasPickerMenu(rows)
+        picker.selectItem(at: 0)
         picker.target=self; picker.action = #selector(aliasProviderChanged); aliasPicker=picker
         let name=NSTextField(string:""); name.placeholderString="Your local friendly name"; aliasField=name
         let identity=NSTextField(wrappingLabelWithString:""); identity.font=NSFont.monospacedSystemFont(ofSize:11,weight:.regular); aliasIdentityLabel=identity
@@ -2068,6 +2080,13 @@ if CommandLine.arguments.contains("--self-test") {
     precondition(aliasRows(aliasesWithDisplay)?.first?["display"] == "Mac Studio (2022, M1 Max)")
     precondition(aliasPickerTitle(aliasRows(aliasesWithDisplay)![0]) == "Mac Studio (2022, M1 Max) · Mac13,1 · test-provider")
     precondition(aliasPickerTitle(["id":"test-provider","name":"Mac13,1","display":""]) == "Mac13,1 · test-provider")
+    let equalTitleRows = [
+        ["name":"Studio · Row", "id":"A"],
+        ["name":"Studio", "id":"Row · A"],
+    ]
+    let aliasMenu = aliasPickerMenu(equalTitleRows)
+    precondition(aliasMenu.items.map(\.title) == ["Studio · Row · A", "Studio · Row · A"])
+    precondition(aliasMenu.items.compactMap { $0.representedObject as? String } == ["A", "Row · A"])
     // A malformed display (control/format char) must be rejected even when the
     // rest of the row is well-formed.
     precondition(aliasRows(["kind":"fleet-alias-list","providers":[["id":"p","name":"n","display":"bad\u{202E}d","alias":"a"]]]) == nil)
