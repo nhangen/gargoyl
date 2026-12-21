@@ -1,3 +1,4 @@
+import copy
 import os
 import stat
 import tempfile
@@ -7,7 +8,7 @@ from pathlib import Path
 from test_fleet_state import NOW, response
 
 from gargoyl.fleet_aliases import AliasStore, alias_text
-from gargoyl.fleet_state import FleetCache, normalize_inventory
+from gargoyl.fleet_state import FleetCache, display_name, normalize_inventory
 from gargoyl.gui_runtime import alias_inventory, set_local_alias
 from gargoyl.native_views import render_view
 
@@ -130,3 +131,31 @@ class AliasTests(unittest.TestCase):
         )
         self.assertIn("Local aliases unavailable", page)
         self.assertIn(identity, page)
+
+    def test_alias_inventory_surfaces_friendly_machine_name_for_hardware_labels(self):
+        # Issue #127: the native alias picker should show the friendly machine
+        # name, not the bare Darwin hardware identifier. `name` stays the exact
+        # raw label (provenance); `display` carries the translated label.
+        raw = copy.deepcopy(response())
+        del raw["providers"][0]["name"]
+        raw["providers"][0]["hardware"]["machine_model"] = "Mac13,1"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            (home / "Library/Application Support").mkdir(parents=True)
+            data = home / "Library/Application Support/Gargoyl"
+            inventory = normalize_inventory(raw, NOW)
+            row = inventory["providers"][0]
+            # Preconditions: a hardware_label row that maps to a friendly name.
+            self.assertEqual(row["name_kind"], "hardware_label")
+            self.assertEqual(row["name"], "Mac13,1")
+            FleetCache(data, os.getuid()).write(inventory)
+            event = alias_inventory(home, NOW)
+            provider = event["providers"][0]
+            self.assertEqual(provider["id"], row["id"])
+            self.assertEqual(provider["name"], "Mac13,1")  # raw label preserved
+            self.assertEqual(
+                provider["display"],
+                display_name(row),
+            )
+            self.assertEqual(provider["display"], "Mac Studio (2022, M1 Max)")
+            self.assertEqual(provider["alias"], "")

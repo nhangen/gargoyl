@@ -228,6 +228,27 @@ class FleetStateTests(unittest.TestCase):
                     normalize_inventory(response(), NOW)
                 )
 
+    def test_peek_is_read_only_at_retention_expiry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            cache = FleetCache(root / "cache", os.getuid())
+            # Absent: peek returns None and creates nothing.
+            self.assertIsNone(cache.peek(NOW))
+            self.assertFalse((root / "cache").exists())
+            cache.write(normalize_inventory(response(), NOW))
+            fleet_file = root / "cache/fleet.json"
+            before = fleet_file.read_bytes()
+            # Fresh: peek returns the normalized inventory and leaves the bytes intact.
+            self.assertEqual(cache.peek(NOW), normalize_inventory(response(), NOW))
+            self.assertEqual(fleet_file.read_bytes(), before)
+            # Expired: peek returns None but, unlike read(), does NOT delete the file.
+            self.assertIsNone(cache.peek("2026-11-03T00:00:00Z"))
+            self.assertTrue(fleet_file.exists())
+            self.assertEqual(fleet_file.read_bytes(), before)
+            # Contrast: the owner-facing read still clears on expiry (preserved behavior).
+            self.assertIsNone(cache.read("2026-11-03T00:00:00Z"))
+            self.assertFalse(fleet_file.exists())
+
     def test_unknown_schema_and_excessive_inventory_refused(self):
         with self.assertRaises(FleetError):
             normalize_inventory({"providers": [{}] * 257}, NOW)

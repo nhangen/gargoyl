@@ -501,7 +501,7 @@ def native_view(mode):
         at = utc_now()
         cache = FleetCache(home / "Library/Application Support/Gargoyl", os.getuid())
         try:
-            extra["inventory"] = cache.read(at)
+            extra["inventory"] = cache.peek(at)
         except (OSError, ValueError):
             extra["inventory"] = None
         try:
@@ -528,13 +528,19 @@ def native_view(mode):
 
 def alias_inventory(home, now):
     from gargoyl.fleet_aliases import AliasStore
-    from gargoyl.fleet_state import FleetCache
+    from gargoyl.fleet_state import FleetCache, display_name
     directory = home / "Library/Application Support/Gargoyl"
     inventory = FleetCache(directory, os.getuid()).read(now)
     if inventory is None:
         raise ValueError("account inventory unavailable")
     aliases = AliasStore(directory, os.getuid()).read()
-    return dict(kind="fleet-alias-list", providers=[dict(id=p['id'], name=p['name'], alias=aliases.get(p['id'], '')) for p in inventory['providers']])
+    return dict(
+        kind="fleet-alias-list",
+        providers=[
+            dict(id=p["id"], name=p["name"], display=display_name(p), alias=aliases.get(p["id"], ""))
+            for p in inventory["providers"]
+        ],
+    )
 
 
 def set_local_alias(home, request, now, *, owner=console_owner):

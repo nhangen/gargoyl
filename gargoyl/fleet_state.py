@@ -21,6 +21,7 @@ RETENTION = 86400
 TTL = 120
 SOURCE = "https://api.darkbloom.dev/v1/me/providers"
 
+# Schema 1 reserves idle, session_busy and terminal_failure for compatibility.
 READER_STATUSES = {
     "idle",
     "starting",
@@ -410,7 +411,7 @@ class FleetCache:
     def __init__(self, directory, uid):
         self.directory, self.uid = str(directory), uid
 
-    def read(self, now):
+    def read(self, now, *, prune_expired=True):
         timestamp(now)
         try:
             raw = _read(str(Path(self.directory) / "fleet.json"), self.uid, LIMIT)
@@ -421,9 +422,14 @@ class FleetCache:
         value = validate_inventory(decode_json(raw))
         age = (timestamp(now) - timestamp(value["fetched_at"])).total_seconds()
         if age < 0 or age > RETENTION:
-            self.clear()
+            if prune_expired:
+                self.clear()
             return None
         return value
+
+    def peek(self, now):
+        """Read inventory without deleting expired cache files."""
+        return self.read(now, prune_expired=False)
 
     def clear(self):
         try:

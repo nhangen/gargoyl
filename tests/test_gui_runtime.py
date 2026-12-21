@@ -366,6 +366,67 @@ class MonitorControlTests(unittest.TestCase):
                 normal_result = native_view("fleet")
                 self.assertNotIn("Read-only preview mode", normal_result["html"])
 
+    def test_native_view_is_non_mutating_at_inventory_retention_expiry(self):
+        """Issue #81: the read-only preview inventory path must not delete the
+        operator's cached inventory when it is past the retention window."""
+        import gargoyl.gui_runtime as gr
+        from gargoyl.fleet_state import FleetCache, normalize_inventory
+        from gargoyl.gui_runtime import native_view
+
+        def response():
+            return {
+                "providers": [
+                    {
+                        "id": "provider-real-format-test-only",
+                        "name": "Fixture Mac",
+                        "status": "running",
+                        "last_heartbeat": "2026-11-01T00:00:00Z",
+                        "version": "0.10.6",
+                        "se_public_key": "fixture-public-key",
+                        "hardware": {"machine_model": "Mac Studio"},
+                        "token": "must-never-persist",
+                        "warm_models": ["private-model"],
+                        "earnings": "private-financial-value",
+                    }
+                ],
+                "total_count": 1,
+            }
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("gargoyl.gui_runtime.export_evidence", side_effect=OSError),
+            patch("socket.gethostname", return_value="MBP-2026.local"),
+        ):
+            tmp_path = Path(tmp).resolve()
+            cache_dir = tmp_path / "Library/Application Support/Gargoyl"
+            cache_dir.mkdir(parents=True)
+            cache_dir.chmod(0o700)
+            cache = FleetCache(cache_dir, os.getuid())
+            cache.write(normalize_inventory(response(), "2026-11-01T00:00:00Z"))
+            fleet_file = cache_dir / "fleet.json"
+            self.assertTrue(fleet_file.exists())
+            before = fleet_file.read_bytes()
+
+            # Fake clock far past the 24h retention window; exercise the real
+            # native_view so it resolves the inventory through the read-only path.
+            # utc_now is a local import inside native_view, so patch the source module.
+            with (
+                patch.object(gr, "owner_home", return_value=tmp_path),
+                patch(
+                    "gargoyl.fleet_state.utc_now",
+                    return_value="2026-12-31T00:00:00Z",
+                ),
+                patch.dict(os.environ, {"GARGOYL_PREVIEW": "1"}, clear=True),
+            ):
+                result = native_view("fleet")
+
+            # The view rendered truthfully (inventory not current, no crash);
+            # the cached file still exists and its raw bytes are unchanged.
+            self.assertIn("Account inventory unavailable", result["html"])
+            self.assertNotIn("Fixture Mac", result["html"])
+            self.assertTrue(fleet_file.exists())
+            self.assertEqual(fleet_file.read_bytes(), before)
+
 
 class PreviewFleetRefusalTests(unittest.TestCase):
     def test_preview_environment_refuses_fleet_modes_without_a_session(self):
