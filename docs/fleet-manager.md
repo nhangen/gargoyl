@@ -134,7 +134,12 @@ excluded.
 
 ### Truthful state distinction
 
-Gargoyl distinguishes operational display states from underlying on-disk lifecycle metadata, preventing misleading diagnostics or false inferences of credential revocation. The on-disk schema records explicit statuses (`READER_STATUSES`: `idle`, `starting`, `running`, `transient_failure`, `session_busy`, `stopped`, `exited`, `terminal_failure`) and exact exit reasons:
+Gargoyl distinguishes operational display states from underlying on-disk lifecycle metadata, preventing misleading diagnostics or false inferences of credential revocation. The on-disk schema records explicit statuses (`READER_STATUSES`: `idle`, `starting`, `running`, `transient_failure`, `session_busy`, `stopped`, `exited`, `terminal_failure`) and exact exit reasons. Schema 1 reserves `idle`, `session_busy`, and `terminal_failure`
+as lifecycle statuses and `retry_exhausted` as an exit reason. The current reader
+writes none of those values. Swift shows retry exhaustion in the account status line
+when its recovery decision reaches the retry limit. It leaves the reader's final
+on-disk record intact. The `session_busy` pipe event is separate from the reserved
+lifecycle status.
 
 1. **Connected (`running`)**: Active reader process matches its recorded incarnation
    and is actively polling inventory every 30 seconds.
@@ -142,7 +147,7 @@ Gargoyl distinguishes operational display states from underlying on-disk lifecyc
    DNS resolution, HTTP 5xx). The reader maintains its session and backs off
    automatically.
 3. **Authentication required (`stopped` / `auth_required`)**: Darkbloom API explicitly rejected
-   the token (HTTP 401/403). A fresh device-flow connection
+   the token (HTTP 401). A fresh device-flow connection
    is required. Disconnected cache, pipe EOF, or missing processes never infer this state.
 4. **Intentional stop (`stopped`)**: User clicked **Disconnect fleet** (`intentional_disconnect`)
    or explicitly quit the application process (**Gargoyl → Quit** / Command-Q, sending a

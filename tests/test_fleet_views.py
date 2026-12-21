@@ -165,6 +165,24 @@ class FleetViewTests(unittest.TestCase):
         self.assertIn("Account collection was disconnected by user intent", disc_page)
         self.assertNotIn("auth_required", disc_page)
 
+    def test_reserved_lifecycle_values_preserve_schema_one_display(self):
+        value = normalize_inventory(response(), NOW)
+        value["connection"] = "disconnected"
+        cases = (
+            ("idle", "none", "Account collection is not active (cause unknown)"),
+            ("session_busy", "none", "Another account reader session is active"),
+            ("terminal_failure", "unknown", "Account reader recovery stopped after reaching retry budget"),
+            ("stopped", "retry_exhausted", "Account reader recovery stopped after reaching retry budget"),
+        )
+        for status, reason, message in cases:
+            with self.subTest(status=status, reason=reason):
+                page = render_view(
+                    "fleet", None, None, inventory=value, now=NOW,
+                    lifecycle={"status": status, "exit_reason": reason},
+                )
+                self.assertIn(message, page)
+                self.assertNotIn("Account authorization was rejected", page)
+
     def test_effective_lifecycle_dead_incarnation_resolves_exited_over_transient_failure_in_view(self):
         import os
         import tempfile

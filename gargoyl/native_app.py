@@ -172,13 +172,36 @@ func validFleetAuthorization(_ value: [String:Any]) -> Bool {
 func safeAliasText(_ value:String, maximum:Int=64) -> Bool {
     return value.count <= maximum && value.utf8.count <= maximum * 2 && value.unicodeScalars.allSatisfy { ![.control,.format,.surrogate].contains($0.properties.generalCategory) }
 }
+func aliasPickerTitle(_ row: [String:String]) -> String {
+    let name = row["name"] ?? ""
+    let id = row["id"] ?? ""
+    if let display = row["display"], !display.isEmpty, display != name {
+        return [display, name, id].joined(separator: " · ")
+    }
+    return [name, id].joined(separator: " · ")
+}
+
+func aliasPickerMenu(_ rows: [[String:String]]) -> NSMenu {
+    let menu = NSMenu()
+    menu.autoenablesItems = false
+    for row in rows {
+        let item = NSMenuItem(title: aliasPickerTitle(row), action: nil, keyEquivalent: "")
+        item.representedObject = row["id"]
+        menu.addItem(item)
+    }
+    return menu
+}
+
 func aliasRows(_ value:[String:Any]) -> [[String:String]]? {
     guard Set(value.keys) == Set(["kind","providers"]), value["kind"] as? String == "fleet-alias-list",
           let rows = value["providers"] as? [[String:String]], !rows.isEmpty, rows.count <= 256,
           Set(rows.compactMap { $0["id"] }).count == rows.count else { return nil }
     for row in rows {
-        guard Set(row.keys) == Set(["id","name","alias"]), let id=row["id"], !id.isEmpty, safeAliasText(id,maximum:128),
-              let name=row["name"], !name.isEmpty, safeAliasText(name,maximum:128), let alias=row["alias"], safeAliasText(alias) else { return nil }
+        guard Set(row.keys) == Set(["id","name","alias"]) || Set(row.keys) == Set(["id","name","alias","display"]),
+              let id=row["id"], !id.isEmpty, safeAliasText(id,maximum:128),
+              let name=row["name"], !name.isEmpty, safeAliasText(name,maximum:128),
+              let alias=row["alias"], safeAliasText(alias) else { return nil }
+        if let display = row["display"], !display.isEmpty, !safeAliasText(display,maximum:128) { return nil }
     }
     return rows
 }
@@ -784,7 +807,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         guard ownerForAlias() else { return }
         aliasOptions=rows
         let picker=NSPopUpButton(frame:NSRect(x:0,y:0,width:540,height:30))
-        picker.addItems(withTitles:rows.map { ($0["name"] ?? "") + " · " + ($0["id"] ?? "") })
+        picker.menu = aliasPickerMenu(rows)
+        picker.selectItem(at: 0)
         picker.target=self; picker.action = #selector(aliasProviderChanged); aliasPicker=picker
         let name=NSTextField(string:""); name.placeholderString="Your local friendly name"; aliasField=name
         let identity=NSTextField(wrappingLabelWithString:""); identity.font=NSFont.monospacedSystemFont(ofSize:11,weight:.regular); aliasIdentityLabel=identity
@@ -2048,6 +2072,24 @@ if CommandLine.arguments.contains("--self-test") {
     let aliasesPreview:[String:Any] = ["kind":"fleet-alias-list","providers":[["id":"test-provider","name":"Mac","alias":"Studio One"]]]
     precondition(aliasRows(aliasesPreview)?.count == 1)
     precondition(aliasRows(["kind":"fleet-alias-list","providers":[["id":"test","name":"Mac","alias":"a"],["id":"test","name":"Mac","alias":"b"]]]) == nil)
+    // Issue #127: rows may carry a `display` friendly name; it is optional and
+    // validated like the other alias text. A missing/empty `display` falls back
+    // to `name` (see picker title) so an older producer still validates.
+    let aliasesWithDisplay:[String:Any] = ["kind":"fleet-alias-list","providers":[["id":"test-provider","name":"Mac13,1","display":"Mac Studio (2022, M1 Max)","alias":"Studio One"]]]
+    precondition(aliasRows(aliasesWithDisplay)?.count == 1)
+    precondition(aliasRows(aliasesWithDisplay)?.first?["display"] == "Mac Studio (2022, M1 Max)")
+    precondition(aliasPickerTitle(aliasRows(aliasesWithDisplay)![0]) == "Mac Studio (2022, M1 Max) · Mac13,1 · test-provider")
+    precondition(aliasPickerTitle(["id":"test-provider","name":"Mac13,1","display":""]) == "Mac13,1 · test-provider")
+    let equalTitleRows = [
+        ["name":"Studio · Row", "id":"A"],
+        ["name":"Studio", "id":"Row · A"],
+    ]
+    let aliasMenu = aliasPickerMenu(equalTitleRows)
+    precondition(aliasMenu.items.map(\.title) == ["Studio · Row · A", "Studio · Row · A"])
+    precondition(aliasMenu.items.compactMap { $0.representedObject as? String } == ["A", "Row · A"])
+    // A malformed display (control/format char) must be rejected even when the
+    // rest of the row is well-formed.
+    precondition(aliasRows(["kind":"fleet-alias-list","providers":[["id":"p","name":"n","display":"bad\u{202E}d","alias":"a"]]]) == nil)
     precondition(viewDestination(URL(string:"gargoyl-view://fleet-alias-set/"),mainFrame:true) == nil)
     precondition(fleetSignInURL.absoluteString == "https://console.darkbloom.dev/link?purpose=desktop_account")
     precondition(URLComponents(url:fleetSignInURL,resolvingAgainstBaseURL:false)!.queryItems == [URLQueryItem(name:"purpose",value:"desktop_account")])
