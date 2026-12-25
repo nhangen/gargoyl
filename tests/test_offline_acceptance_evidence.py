@@ -209,7 +209,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in out.glob("*.html")),
                              sorted(name + ".html" for name in SCENARIO_NAMES))
             # No leftover staging directory.
-            self.assertEqual([p for p in out.iterdir() if p.name.startswith(".offline-evidence-staging-")], [])
+            self.assertFalse((out / ".offline-evidence-staging").exists())
             evidence = self.load(out)
             self.assertTrue(evidence["all_matched"])
             self.assertEqual(sorted(evidence["scenarios"]), sorted(SCENARIO_NAMES))
@@ -224,6 +224,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn("Output path must be a directory", result.stderr)
             self.assertNotIn("mismatch [", result.stderr)
+            self.assertEqual(file_path.read_text(encoding="utf-8"), "not a directory")
 
     def test_injected_mid_run_generation_failure_publishes_no_aggregate(self):
         # Issue #75: an injected mid-run generation failure must exit with the
@@ -259,7 +260,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             # No aggregate JSON was published, and no partial HTML was promoted.
             self.assertFalse((out / "offline_acceptance_evidence.json").exists())
             self.assertEqual(list(out.glob("*.html")), [])
-            self.assertEqual([p for p in out.iterdir() if p.name.startswith(".offline-evidence-staging-")], [])
+            self.assertFalse((out / ".offline-evidence-staging").exists())
 
     def test_publication_failure_removes_runner_output_but_keeps_unrelated_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,16 +268,46 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertEqual(run_runner(out).returncode, 0)
             unrelated = out / "unrelated.html"
             unrelated.write_text("leave this alone", encoding="utf-8")
-            replace = os.replace
+            symlink_to = Path.symlink_to
 
-            def fail_second(source, target):
-                if Path(target).name == "stale_snapshot.html":
+            def fail_link(link, target):
+                if link.name == "stale_snapshot.html":
                     raise OSError("private synthetic path\nsecond line")
-                replace(source, target)
+                symlink_to(link, target)
 
-            with patch.object(RUNNER_MODULE.os, "replace", side_effect=fail_second):
+            with patch.object(Path, "symlink_to", fail_link):
                 self.assertEqual(RUNNER_MODULE.main(["--out", str(out)]), 2)
             self.assertEqual(list(out.iterdir()), [unrelated])
+
+    def test_abrupt_exit_during_publication_exposes_no_artifacts_and_can_retry(self):
+        crash_runner = f"""
+import os
+import runpy
+import sys
+from pathlib import Path
+
+def interrupt(event, args):
+    if event in {{"os.rename", "os.symlink"}} and Path(args[1]).name == "stale_snapshot.html":
+        os._exit(77)
+
+sys.addaudithook(interrupt)
+runpy.run_path({str(RUNNER)!r}, run_name="__main__")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            self.assertEqual(run_runner(out).returncode, 0)
+            script = Path(tmp) / "interrupt.py"
+            script.write_text(crash_runner, encoding="utf-8")
+            interrupted = run_runner(out, script=script)
+            self.assertEqual(interrupted.returncode, 77, interrupted.stderr)
+            for name in ("offline_acceptance_evidence.json", *(n + ".html" for n in SCENARIO_NAMES)):
+                self.assertFalse((out / name).exists(), name)
+
+            retry = run_runner(out)
+            self.assertEqual(retry.returncode, 0, retry.stderr)
+            self.assertTrue(self.load(out)["all_matched"])
+            for name in SCENARIO_NAMES:
+                self.assertTrue((out / (name + ".html")).is_file(), name)
 
     def test_blocked_invalidation_does_not_start_a_new_run(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -286,7 +317,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             prior = aggregate.read_bytes()
             diagnostics = StringIO()
             with (
-                patch.object(Path, "unlink", side_effect=PermissionError("private fixture path")),
+                patch.object(Path, "rename", side_effect=PermissionError("private fixture path")),
                 patch.object(RUNNER_MODULE, "_build_and_publish") as build,
                 redirect_stderr(diagnostics),
             ):
@@ -295,6 +326,22 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertIn("Output may belong to an earlier run", diagnostics.getvalue())
             self.assertNotIn("private fixture path", diagnostics.getvalue())
             self.assertEqual(aggregate.read_bytes(), prior)
+
+    def test_publication_directory_collision_preserves_unrelated_files(self):
+        for name in (".offline-evidence-current", ".offline-evidence-staging"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                reserved = out / name
+                reserved.mkdir()
+                unrelated = reserved / "unrelated.txt"
+                unrelated.write_text("keep this here", encoding="utf-8")
+                nested = reserved / "stale_snapshot.html"
+                nested.mkdir()
+                unrelated.rename(nested / unrelated.name)
+                result = run_runner(out)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(list(out.iterdir()), [reserved])
+                self.assertEqual((nested / unrelated.name).read_text(encoding="utf-8"), "keep this here")
 
     def test_renderer_title_change_fails_closed(self):
         source = RUNNER.read_text(encoding="utf-8")
@@ -305,7 +352,13 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             f"sys.path.insert(0, {str(ROOT)!r})",
         )
         with tempfile.TemporaryDirectory() as tmp:
+            prior = Path(tmp) / "prior"
+            self.assertEqual(run_runner(prior).returncode, 0)
             out = Path(tmp) / "out"
+            out.mkdir()
+            for artifact in prior.iterdir():
+                if artifact.is_file():
+                    (out / artifact.name).write_bytes(artifact.read_bytes())
             copy = Path(tmp) / "mutant_runner.py"
             copy.write_text(mutated, encoding="utf-8")
             result = run_runner(out, script=copy)

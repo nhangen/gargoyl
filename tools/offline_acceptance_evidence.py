@@ -5,8 +5,10 @@ against a supplied reference time, coordinator disagreement), runs them through 
 production collector, v1 telemetry encode/decode and dashboard projection/rendering
 entry paths at a fixed reference time, and asserts hand-computed effective labels. Artifacts are
 statically marked OFFLINE FIXTURE SOFTWARE EVIDENCE; no health inference, provider
-action, network use or real fleet status is produced or implied. Exit nonzero if any
-effective label deviates from the hand-computed expectation.
+action, network use or real fleet status is produced or implied. Each run invalidates
+the previous publication before generation and publishes its JSON and HTML together.
+Exit 0 for matching labels, 1 for label mismatches, or 2 for CLI, generation or
+output errors.
 """
 
 import argparse
@@ -15,7 +17,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 from pathlib import Path
 
 # A script starts with tools/ on sys.path; prioritize this checkout, never a stale
@@ -217,17 +218,34 @@ def format_marked_html(page, scenario_name, scenario_matched):
 
 
 AGGREGATE = "offline_acceptance_evidence.json"
+PUBLISHED = ".offline-evidence-current"
+STAGING = ".offline-evidence-staging"
 
 
 def build_artifacts(out):
-    names = [name + ".html" for name, _ in SCENARIOS]
+    names = (AGGREGATE, *(name + ".html" for name, _ in SCENARIOS))
     directory = os.open(out, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
-        # Remove the old completion marker before changing any public HTML.
         try:
-            for name in (AGGREGATE, *names):
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            current, staging = out / PUBLISHED, out / STAGING
+            for bundle in (current, staging):
+                if bundle.is_symlink() or (bundle.exists() and not bundle.is_dir()):
+                    raise OutputInvalidationError
+                if bundle.is_dir() and any(
+                    entry.name not in names or entry.is_symlink() or not entry.is_file()
+                    for entry in bundle.iterdir()
+                ):
+                    raise OutputInvalidationError
+            # Moving the bundle invalidates every public link in a single step.
+            if current.exists():
+                current.rename(staging)
+            for name in names:
                 (out / name).unlink(missing_ok=True)
+            if staging.exists():
+                for name in names:
+                    (staging / name).unlink(missing_ok=True)
+                staging.rmdir()
         except OSError:
             raise OutputInvalidationError from None
         return _build_and_publish(out, names)
@@ -236,8 +254,9 @@ def build_artifacts(out):
 
 
 def _build_and_publish(out, names):
-    staging = Path(tempfile.mkdtemp(prefix=".offline-evidence-staging-", dir=str(out)))
-    published = []
+    staging = out / STAGING
+    staging.mkdir()
+    links = []
     try:
         scenarios, all_matched = {}, True
         for name, build in SCENARIOS:
@@ -259,19 +278,19 @@ def _build_and_publish(out, names):
                     "scenarios": scenarios, "all_matched": all_matched}
         write_text(staging / AGGREGATE, json.dumps(
             evidence, sort_keys=True, separators=(",", ":"), allow_nan=False))
-        for name in (*names, AGGREGATE):
-            target = out / name
-            published.append(target)
-            os.replace(staging / name, target)
+        for name in names:
+            link = out / name
+            link.symlink_to(Path(PUBLISHED) / name)
+            links.append(link)
+        staging.rename(out / PUBLISHED)
     except BaseException:
-        for target in reversed(published):
+        for link in links:
             try:
-                target.unlink(missing_ok=True)
+                link.unlink(missing_ok=True)
             except OSError:
                 pass
-        raise
-    finally:
         shutil.rmtree(staging, ignore_errors=True)
+        raise
     return scenarios, all_matched
 
 
