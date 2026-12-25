@@ -343,6 +343,21 @@ runpy.run_path({str(RUNNER)!r}, run_name="__main__")
                 self.assertEqual(list(out.iterdir()), [reserved])
                 self.assertEqual((nested / unrelated.name).read_text(encoding="utf-8"), "keep this here")
 
+    def test_legacy_output_requires_fresh_directory_without_touching_files(self):
+        for names in (("offline_acceptance_evidence.json", "stale_snapshot.html"),
+                      ("stale_snapshot.html",)):
+            with self.subTest(names=names), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                for name in names:
+                    (out / name).write_bytes(b"previous evidence")
+                result = run_runner(out)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("No new run started", result.stderr)
+                self.assertIn("fresh output directory", result.stderr)
+                self.assertEqual(sorted(path.name for path in out.iterdir()), sorted(names))
+                for name in names:
+                    self.assertEqual((out / name).read_bytes(), b"previous evidence")
+
     def test_renderer_title_change_fails_closed(self):
         source = RUNNER.read_text(encoding="utf-8")
         target = 'title_target = "<title>Gargoyl fleet evidence</title>"'
@@ -352,13 +367,8 @@ runpy.run_path({str(RUNNER)!r}, run_name="__main__")
             f"sys.path.insert(0, {str(ROOT)!r})",
         )
         with tempfile.TemporaryDirectory() as tmp:
-            prior = Path(tmp) / "prior"
-            self.assertEqual(run_runner(prior).returncode, 0)
             out = Path(tmp) / "out"
-            out.mkdir()
-            for artifact in prior.iterdir():
-                if artifact.is_file():
-                    (out / artifact.name).write_bytes(artifact.read_bytes())
+            self.assertEqual(run_runner(out).returncode, 0)
             copy = Path(tmp) / "mutant_runner.py"
             copy.write_text(mutated, encoding="utf-8")
             result = run_runner(out, script=copy)

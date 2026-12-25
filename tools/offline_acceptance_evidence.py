@@ -190,6 +190,10 @@ class OutputInvalidationError(OSError):
     pass
 
 
+class OutputLayoutError(RuntimeError):
+    pass
+
+
 def format_marked_html(page, scenario_name, scenario_matched):
     """Insert OFFLINE FIXTURE SOFTWARE EVIDENCE banner, status, and title into rendered dashboard HTML.
 
@@ -229,6 +233,13 @@ def build_artifacts(out):
         try:
             fcntl.flock(directory, fcntl.LOCK_EX)
             current, staging = out / PUBLISHED, out / STAGING
+            for name in names:
+                artifact = out / name
+                if artifact.is_symlink():
+                    if artifact.readlink() != Path(PUBLISHED) / name:
+                        raise OutputLayoutError
+                elif artifact.exists():
+                    raise OutputLayoutError
             for bundle in (current, staging):
                 if bundle.is_symlink() or (bundle.exists() and not bundle.is_dir()):
                     raise OutputInvalidationError
@@ -311,6 +322,10 @@ def main(argv=None):
         return 2
     try:
         scenarios, all_matched = build_artifacts(out)
+    except OutputLayoutError:
+        print("No new run started. Existing artifact paths may contain earlier evidence. "
+              "Choose a fresh output directory.", file=sys.stderr)
+        return 2
     except OutputInvalidationError:
         print("Could not clear existing offline evidence. Output may belong to an earlier run.", file=sys.stderr)
         return 2
