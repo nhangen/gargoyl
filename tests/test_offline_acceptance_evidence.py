@@ -209,7 +209,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in out.glob("*.html")),
                              sorted(name + ".html" for name in SCENARIO_NAMES))
             # No leftover staging directory.
-            self.assertFalse((out / ".offline-evidence-staging").exists())
+            self.assertEqual(list(out.glob(".offline-evidence-staging-*")), [])
             evidence = self.load(out)
             self.assertTrue(evidence["all_matched"])
             self.assertEqual(sorted(evidence["scenarios"]), sorted(SCENARIO_NAMES))
@@ -260,7 +260,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             # No aggregate JSON was published, and no partial HTML was promoted.
             self.assertFalse((out / "offline_acceptance_evidence.json").exists())
             self.assertEqual(list(out.glob("*.html")), [])
-            self.assertFalse((out / ".offline-evidence-staging").exists())
+            self.assertEqual(list(out.glob(".offline-evidence-staging-*")), [])
 
     def test_publication_failure_removes_runner_output_but_keeps_unrelated_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -328,20 +328,29 @@ runpy.run_path({str(RUNNER)!r}, run_name="__main__")
             self.assertEqual(aggregate.read_bytes(), prior)
 
     def test_publication_directory_collision_preserves_unrelated_files(self):
-        for name in (".offline-evidence-current", ".offline-evidence-staging"):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
-                out = Path(tmp)
-                reserved = out / name
-                reserved.mkdir()
-                unrelated = reserved / "unrelated.txt"
-                unrelated.write_text("keep this here", encoding="utf-8")
-                nested = reserved / "stale_snapshot.html"
-                nested.mkdir()
-                unrelated.rename(nested / unrelated.name)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            reserved = out / ".offline-evidence-current"
+            reserved.mkdir()
+            unrelated = reserved / "stale_snapshot.html"
+            unrelated.write_bytes(b"keep this here")
+            result = run_runner(out)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(list(out.iterdir()), [reserved])
+            self.assertEqual(unrelated.read_bytes(), b"keep this here")
+
+    def test_unrelated_fixed_staging_directory_is_not_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            reserved = out / ".offline-evidence-staging"
+            reserved.mkdir()
+            unrelated = reserved / "stale_snapshot.html"
+            unrelated.write_bytes(b"keep this here")
+            for _ in range(2):
                 result = run_runner(out)
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertEqual(list(out.iterdir()), [reserved])
-                self.assertEqual((nested / unrelated.name).read_text(encoding="utf-8"), "keep this here")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.load(out)["all_matched"])
+                self.assertEqual(unrelated.read_bytes(), b"keep this here")
 
     def test_legacy_output_requires_fresh_directory_without_touching_files(self):
         for names in (("offline_acceptance_evidence.json", "stale_snapshot.html"),

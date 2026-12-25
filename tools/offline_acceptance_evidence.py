@@ -15,8 +15,8 @@ import argparse
 import fcntl
 import json
 import os
-import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 # A script starts with tools/ on sys.path; prioritize this checkout, never a stale
@@ -223,7 +223,7 @@ def format_marked_html(page, scenario_name, scenario_matched):
 
 AGGREGATE = "offline_acceptance_evidence.json"
 PUBLISHED = ".offline-evidence-current"
-STAGING = ".offline-evidence-staging"
+BUNDLE_MARKER = ".gargoyl-offline-evidence-v1"
 
 
 def build_artifacts(out):
@@ -232,7 +232,7 @@ def build_artifacts(out):
     try:
         try:
             fcntl.flock(directory, fcntl.LOCK_EX)
-            current, staging = out / PUBLISHED, out / STAGING
+            current = out / PUBLISHED
             for name in names:
                 artifact = out / name
                 if artifact.is_symlink():
@@ -240,32 +240,34 @@ def build_artifacts(out):
                         raise OutputLayoutError
                 elif artifact.exists():
                     raise OutputLayoutError
-            for bundle in (current, staging):
-                if bundle.is_symlink() or (bundle.exists() and not bundle.is_dir()):
-                    raise OutputInvalidationError
-                if bundle.is_dir() and any(
-                    entry.name not in names or entry.is_symlink() or not entry.is_file()
-                    for entry in bundle.iterdir()
-                ):
-                    raise OutputInvalidationError
-            # Moving the bundle invalidates every public link in a single step.
+            if current.is_symlink():
+                raise OutputLayoutError
             if current.exists():
-                current.rename(staging)
-            for name in names:
-                (out / name).unlink(missing_ok=True)
-            if staging.exists():
-                for name in names:
-                    (staging / name).unlink(missing_ok=True)
-                staging.rmdir()
+                marker = current / BUNDLE_MARKER
+                if not current.is_dir() or not marker.is_file() or any(
+                    entry.name not in (*names, BUNDLE_MARKER) or entry.is_symlink() or not entry.is_file()
+                    for entry in current.iterdir()
+                ):
+                    raise OutputLayoutError
+            scratch = tempfile.TemporaryDirectory(
+                prefix=".offline-evidence-staging-", dir=out, ignore_cleanup_errors=True,
+            )
         except OSError:
             raise OutputInvalidationError from None
-        return _build_and_publish(out, names)
+        with scratch as work:
+            try:
+                if current.exists():
+                    current.rename(Path(work) / "retired")
+                for name in names:
+                    (out / name).unlink(missing_ok=True)
+            except OSError:
+                raise OutputInvalidationError from None
+            return _build_and_publish(out, names, Path(work) / "next")
     finally:
         os.close(directory)
 
 
-def _build_and_publish(out, names):
-    staging = out / STAGING
+def _build_and_publish(out, names, staging):
     staging.mkdir()
     links = []
     try:
@@ -289,6 +291,7 @@ def _build_and_publish(out, names):
                     "scenarios": scenarios, "all_matched": all_matched}
         write_text(staging / AGGREGATE, json.dumps(
             evidence, sort_keys=True, separators=(",", ":"), allow_nan=False))
+        (staging / BUNDLE_MARKER).touch(exist_ok=False)
         for name in names:
             link = out / name
             link.symlink_to(Path(PUBLISHED) / name)
@@ -300,7 +303,6 @@ def _build_and_publish(out, names):
                 link.unlink(missing_ok=True)
             except OSError:
                 pass
-        shutil.rmtree(staging, ignore_errors=True)
         raise
     return scenarios, all_matched
 
