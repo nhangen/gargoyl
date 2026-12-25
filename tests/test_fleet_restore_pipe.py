@@ -78,8 +78,7 @@ class RestorePipeTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args.kwargs["retry_count"], 3)
 
-        # Invalid retry count (negative or above 5 or wrong type) fails closed
-        for bad_rc in (-1, 6, "3", True, 2.5):
+        for bad_rc in (-1, "3", True, 2.5):
             bad_request = dict(
                 purpose="desktop_account",
                 token="darkbloom-at-private-fixture-token",
@@ -88,6 +87,25 @@ class RestorePipeTests(unittest.TestCase):
             )
             result, run, _ = self.execute(json.dumps(bad_request).encode() + b"\n")
             self.assertEqual(result, 1)
+            run.assert_not_called()
+
+    def test_restore_uses_shared_budget_for_retry_count_limit(self):
+        budget = 7
+        request = dict(
+            purpose="desktop_account",
+            token="darkbloom-at-private-fixture-token",
+            valid_until=time.time() + 100,
+        )
+        with patch("gargoyl.fleet_session.RETRY_BUDGET", budget):
+            at_limit = dict(request, retry_count=budget)
+            result, run, _ = self.execute(json.dumps(at_limit).encode() + b"\n")
+            self.assertEqual(result, 0)
+            self.assertEqual(run.call_args.kwargs["retry_count"], budget)
+
+            over_limit = dict(request, retry_count=budget + 1)
+            result, run, _ = self.execute(json.dumps(over_limit).encode() + b"\n")
+            self.assertEqual(result, 1)
+            run.assert_not_called()
 
     def test_broad_duplicate_expired_and_extra_frames_never_start_session(self):
         valid = dict(

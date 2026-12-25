@@ -16,10 +16,7 @@ from gargoyl.fleet_state import _directory, normalize_inventory, utc_now
 SESSION_SECONDS = 86400
 PERSISTENT_SESSION_SECONDS = 30 * 86400
 POLL_SECONDS = 30
-# Issue #88: the reader retry budget is defined exactly once here and is the
-# single source of truth for the default (fleet_session) and the native
-# restore-payload validation (gui_runtime). The Swift recovery budget in
-# native_app.py must stay equal to this value; a native self-test pins that.
+# Shared with restore validation and embedded in the generated Swift source.
 RETRY_BUDGET = 5
 
 
