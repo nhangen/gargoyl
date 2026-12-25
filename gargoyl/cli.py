@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import os
 import signal
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -90,9 +92,9 @@ def main(argv=None):
     capture.add_argument('--environment', required=True, help='Explicit JSON environment file; {} is allowed. '
                          'No parent environment is inherited.')
     monitor = commands.add_parser('monitor', help='Continuously read owner-local state and serve a loopback dashboard.')
-    monitor.add_argument('--input', required=True, help='Absolute private daemon-state file.')
-    monitor.add_argument('--owner-uid', required=True, type=int)
-    monitor.add_argument('--host', required=True, help='Stable opaque host UUID; no enrollment implied.')
+    monitor.add_argument('--input', help='Absolute private daemon-state file (default: ~/.darkbloom/daemon-state.json).')
+    monitor.add_argument('--owner-uid', type=int, help='Expected file owner UID (default: current UID).')
+    monitor.add_argument('--host', help='Opaque host UUID (default: a new UUID per run); no enrollment implied.')
     monitor.add_argument('--interval', type=float, default=5)
     monitor.add_argument('--port', type=int, default=8765)
     monitor.add_argument('--provider-executable', help='Explicit canonical provider image; enables owner-local native diagnostics.')
@@ -103,6 +105,17 @@ def main(argv=None):
     status.add_argument('--port', type=int, default=8765)
     try:
         args = parser.parse_args(argv)
+        if args.command == 'monitor':
+            if args.input is None:
+                from gargoyl.manual_restart import owner_home
+                try:
+                    args.input = str(owner_home() / '.darkbloom/daemon-state.json')
+                except KeyError as exc:
+                    raise ValueError('monitor home unavailable') from exc
+            if args.owner_uid is None:
+                args.owner_uid = os.getuid()
+            if args.host is None:
+                args.host = str(uuid.uuid4())
         if args.command in {'monitor', 'status'}:
             from gargoyl.monitor import main as monitor_main
             return monitor_main(args)

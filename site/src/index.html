@@ -135,7 +135,7 @@
             </table>
 
             <figcaption class="panel-foot">
-              Every host tracks its own freshness and telemetry state. Clear alerts tell you exactly why a host stopped routing, so you never guess at node health.
+              Alerts report what each source observed and when. If the evidence cannot explain why a host stopped routing, the cause stays unknown.
             </figcaption>
           </figure>
         </div>
@@ -176,7 +176,7 @@ cd gargoyl
 python -m venv .venv &amp;&amp; source .venv/bin/activate
 python -m pip install -e .
 
-<span class="comment"># 3. start the local monitor</span>
+<span class="comment"># 3. monitor ~/.darkbloom/daemon-state.json</span>
 gargoyl monitor</code></pre>
             </figure>
 
@@ -201,7 +201,7 @@ gargoyl monitor</code></pre>
         <article class="principle">
           <div class="principle-text">
             <h3>Clear telemetry, no guesswork</h3>
-            <p>Each host tracks its source, freshness window, and telemetry state: observed, stale, unknown, or blocked. Gargoyl flags the real issue instead of smoothing over an outage, so you know exactly which host needs attention.</p>
+            <p>Each host shows the source, freshness window, and state of its telemetry. Current observations are marked observed, expired observations are stale, missing evidence is unknown, and blocked sources withhold their values.</p>
           </div>
           <figure class="snippet">
             <figcaption>One telemetry signal, as a host reports it (example)</figcaption>
@@ -237,16 +237,14 @@ gargoyl monitor</code></pre>
         </article>
         <article class="principle">
           <div class="principle-text">
-            <h3>Fix problems with one click <span class="badge">In development</span></h3>
-            <p>Gargoyl helps you restart stuck host daemons or network connections safely. Each repair checks its target first and waits for your confirmation, so nothing changes on your machine without your permission.</p>
+            <h3>Confirm a local restart</h3>
+            <p>The dashboard starts in read-only mode. On supported macOS installations, restarting the local Darkbloom daemon from the private console requires <code>--operator-tools</code>, <code>--enable-restart</code>, and an explicit <code>--provider-executable</code>. Gargoyl verifies the target and requires typed confirmation.</p>
           </div>
           <figure class="snippet">
-            <figcaption>Safe restart confirmation (example)</figcaption>
-<pre tabindex="0" aria-label="Sketch of a planned repair confirmation"><code><span class="k">target</span>     <span class="v">b07d…41a8 only</span>
-<span class="k">evidence</span>   <span class="v">model_state</span> <span class="warn">stale</span><span class="v">, 43m</span>
-<span class="k">action</span>     <span class="v">from the approved list</span>
-<span class="k">preflight</span>  <span class="ok">checks passed</span>
-<span class="k">confirm</span>    <span class="v">Run on b07d…41a8? [y/N]</span></code></pre>
+            <figcaption>Manual restart requirements</figcaption>
+<pre tabindex="0" aria-label="Requirements for confirming a local restart"><code><span class="k">target</span>     <span class="v">local Darkbloom daemon</span>
+<span class="k">preflight</span>  <span class="ok">verified running process</span>
+<span class="k">confirm</span>    <span class="v">type the requested phrase</span></code></pre>
           </figure>
         </article>
       </div>
