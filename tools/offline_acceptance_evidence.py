@@ -5,15 +5,16 @@ against a supplied reference time, coordinator disagreement), runs them through 
 production collector, v1 telemetry encode/decode and dashboard projection/rendering
 entry paths at a fixed reference time, and asserts hand-computed effective labels. Artifacts are
 statically marked OFFLINE FIXTURE SOFTWARE EVIDENCE; no health inference, provider
-action, network use or real fleet status is produced or implied. Exit nonzero if any
-effective label deviates from the hand-computed expectation.
+action, network use or real fleet status is produced or implied. Each run invalidates
+the previous publication before generation and publishes its JSON and HTML together.
+Exit 0 for matching labels, 1 for label mismatches, or 2 for CLI, generation or
+output errors.
 """
 
 import argparse
 import fcntl
 import json
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -189,6 +190,10 @@ class OutputInvalidationError(OSError):
     pass
 
 
+class OutputLayoutError(RuntimeError):
+    pass
+
+
 def format_marked_html(page, scenario_name, scenario_matched):
     """Insert OFFLINE FIXTURE SOFTWARE EVIDENCE banner, status, and title into rendered dashboard HTML.
 
@@ -217,27 +222,52 @@ def format_marked_html(page, scenario_name, scenario_matched):
 
 
 AGGREGATE = "offline_acceptance_evidence.json"
+PUBLISHED = ".offline-evidence-current"
+BUNDLE_MARKER = ".gargoyl-offline-evidence-v1"
 
 
 def build_artifacts(out):
-    names = [name + ".html" for name, _ in SCENARIOS]
+    names = (AGGREGATE, *(name + ".html" for name, _ in SCENARIOS))
     directory = os.open(out, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
-        # Remove the old completion marker before changing any public HTML.
         try:
-            for name in (AGGREGATE, *names):
-                (out / name).unlink(missing_ok=True)
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            current = out / PUBLISHED
+            for name in names:
+                artifact = out / name
+                if artifact.is_symlink():
+                    if artifact.readlink() != Path(PUBLISHED) / name:
+                        raise OutputLayoutError
+                elif artifact.exists():
+                    raise OutputLayoutError
+            if current.is_symlink():
+                raise OutputLayoutError
+            if current.exists():
+                marker = current / BUNDLE_MARKER
+                if not current.is_dir() or not marker.is_file() or any(
+                    entry.name not in (*names, BUNDLE_MARKER) or entry.is_symlink() or not entry.is_file()
+                    for entry in current.iterdir()
+                ):
+                    raise OutputLayoutError
+            scratch = tempfile.TemporaryDirectory(
+                prefix=".offline-evidence-staging-", dir=out, ignore_cleanup_errors=True,
+            )
         except OSError:
             raise OutputInvalidationError from None
-        return _build_and_publish(out, names)
+        with scratch as work:
+            try:
+                if current.exists():
+                    current.rename(Path(work) / "retired")
+            except OSError:
+                raise OutputInvalidationError from None
+            return _build_and_publish(out, names, Path(work) / "next")
     finally:
         os.close(directory)
 
 
-def _build_and_publish(out, names):
-    staging = Path(tempfile.mkdtemp(prefix=".offline-evidence-staging-", dir=str(out)))
-    published = []
+def _build_and_publish(out, names, staging):
+    staging.mkdir()
+    links = []
     try:
         scenarios, all_matched = {}, True
         for name, build in SCENARIOS:
@@ -259,19 +289,20 @@ def _build_and_publish(out, names):
                     "scenarios": scenarios, "all_matched": all_matched}
         write_text(staging / AGGREGATE, json.dumps(
             evidence, sort_keys=True, separators=(",", ":"), allow_nan=False))
-        for name in (*names, AGGREGATE):
-            target = out / name
-            published.append(target)
-            os.replace(staging / name, target)
+        (staging / BUNDLE_MARKER).touch(exist_ok=False)
+        for name in names:
+            link = out / name
+            if not link.is_symlink():
+                link.symlink_to(Path(PUBLISHED) / name)
+                links.append(link)
+        staging.rename(out / PUBLISHED)
     except BaseException:
-        for target in reversed(published):
+        for link in links:
             try:
-                target.unlink(missing_ok=True)
+                link.unlink(missing_ok=True)
             except OSError:
                 pass
         raise
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
     return scenarios, all_matched
 
 
@@ -292,6 +323,10 @@ def main(argv=None):
         return 2
     try:
         scenarios, all_matched = build_artifacts(out)
+    except OutputLayoutError:
+        print("No new run started. Existing artifact paths may contain earlier evidence. "
+              "Choose a fresh output directory.", file=sys.stderr)
+        return 2
     except OutputInvalidationError:
         print("Could not clear existing offline evidence. Output may belong to an earlier run.", file=sys.stderr)
         return 2
