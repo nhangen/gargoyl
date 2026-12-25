@@ -259,7 +259,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertNotIn("mismatch [", result.stderr)
             # No aggregate JSON was published, and no partial HTML was promoted.
             self.assertFalse((out / "offline_acceptance_evidence.json").exists())
-            self.assertEqual(list(out.glob("*.html")), [])
+            self.assertFalse(any(page.is_file() for page in out.glob("*.html")))
             self.assertEqual(list(out.glob(".offline-evidence-staging-*")), [])
 
     def test_publication_failure_removes_runner_output_but_keeps_unrelated_files(self):
@@ -268,6 +268,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertEqual(run_runner(out).returncode, 0)
             unrelated = out / "unrelated.html"
             unrelated.write_text("leave this alone", encoding="utf-8")
+            (out / "stale_snapshot.html").unlink()
             symlink_to = Path.symlink_to
 
             def fail_link(link, target):
@@ -277,7 +278,24 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
 
             with patch.object(Path, "symlink_to", fail_link):
                 self.assertEqual(RUNNER_MODULE.main(["--out", str(out)]), 2)
-            self.assertEqual(list(out.iterdir()), [unrelated])
+            self.assertEqual([path for path in out.iterdir() if path.exists()], [unrelated])
+
+    def test_rerun_reuses_existing_public_links_without_unlinking_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.assertEqual(run_runner(out).returncode, 0)
+            unlink = Path.unlink
+
+            def deny_public_unlink(path, *args, **kwargs):
+                if path.parent == out:
+                    raise PermissionError("public alias unlink denied")
+                return unlink(path, *args, **kwargs)
+
+            with patch.object(Path, "unlink", deny_public_unlink):
+                self.assertEqual(RUNNER_MODULE.main(["--out", str(out)]), 0)
+            self.assertTrue(self.load(out)["all_matched"])
+            for name in SCENARIO_NAMES:
+                self.assertTrue((out / (name + ".html")).is_file(), name)
 
     def test_abrupt_exit_during_publication_exposes_no_artifacts_and_can_retry(self):
         crash_runner = f"""
@@ -287,7 +305,7 @@ import sys
 from pathlib import Path
 
 def interrupt(event, args):
-    if event in {{"os.rename", "os.symlink"}} and Path(args[1]).name == "stale_snapshot.html":
+    if event == "os.rename" and Path(args[1]).name == ".offline-evidence-current":
         os._exit(77)
 
 sys.addaudithook(interrupt)
@@ -383,7 +401,7 @@ runpy.run_path({str(RUNNER)!r}, run_name="__main__")
             result = run_runner(out, script=copy)
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn("Invalid fixture title", result.stderr)
-            self.assertEqual(list(out.iterdir()), [])
+            self.assertFalse(any(path.exists() for path in out.iterdir()))
 
     def test_generation_error_code_distinct_from_label_mismatch(self):
         # Issue #75: label mismatch exits 1, generation/output error exits 2 —

@@ -710,7 +710,7 @@ class CIWorkflowTests(unittest.TestCase):
                 "dbde43749c11f3229b9acae666bcf0d410d1bfc220a67793040bfc4fce153a54"
             ),
             "tools/offline_acceptance_evidence.py": (
-                "f114364b4a27f2d060ecea1313cbf22cd9e11502953ac44a38f271f412f7686b"
+                "ed4def6dad0e263ce735bf1015b35f121d2df444ad4b1906873ac9f6cf3c7fc6"
             ),
         }
         for rel_path, expected_sha in digests.items():

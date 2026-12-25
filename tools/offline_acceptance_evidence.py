@@ -258,8 +258,6 @@ def build_artifacts(out):
             try:
                 if current.exists():
                     current.rename(Path(work) / "retired")
-                for name in names:
-                    (out / name).unlink(missing_ok=True)
             except OSError:
                 raise OutputInvalidationError from None
             return _build_and_publish(out, names, Path(work) / "next")
@@ -294,8 +292,9 @@ def _build_and_publish(out, names, staging):
         (staging / BUNDLE_MARKER).touch(exist_ok=False)
         for name in names:
             link = out / name
-            link.symlink_to(Path(PUBLISHED) / name)
-            links.append(link)
+            if not link.is_symlink():
+                link.symlink_to(Path(PUBLISHED) / name)
+                links.append(link)
         staging.rename(out / PUBLISHED)
     except BaseException:
         for link in links:
