@@ -13,8 +13,10 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from gargoyl.cli import main
@@ -260,6 +262,46 @@ class MonitorTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
                     process.communicate()
+
+    def test_cli_monitor_defaults_to_read_only_owner_local_state(self):
+        state_dir = self.directory / '.darkbloom'
+        state_dir.mkdir(mode=0o700)
+        source = state_dir / 'daemon-state.json'
+        self.write(epoch=datetime.now().timestamp())
+        self.path.rename(source)
+        identities = []
+
+        def check_monitor(monitor, *, port, stop, ready, tools):
+            self.assertEqual(port, 8765)
+            self.assertEqual(monitor.source, str(source))
+            self.assertEqual(monitor.owner_uid, os.getuid())
+            self.assertIsNone(monitor.diagnostics)
+            self.assertIsNone(tools)
+            snapshot = monitor.tick()
+            self.assertEqual(snapshot['fields']['requests_total']['value'], 7)
+            identities.append(uuid.UUID(monitor.identity))
+            return 0
+
+        with patch('gargoyl.manual_restart.pwd.getpwuid',
+                   return_value=SimpleNamespace(pw_dir=str(self.directory))), \
+             patch('gargoyl.monitor.run_monitor', side_effect=check_monitor):
+            self.assertEqual(main(['monitor']), 0)
+            self.assertEqual(main(['monitor']), 0)
+        self.assertNotEqual(identities[0], identities[1])
+
+    def test_cli_monitor_rejects_invalid_account_home_before_startup(self):
+        loop = self.directory / 'account-home-loop'
+        loop.symlink_to(loop)
+        relative_home = os.path.relpath(self.directory)
+        for home in ('', relative_home, str(loop)):
+            with self.subTest(home=home), \
+                 patch('gargoyl.manual_restart.pwd.getpwuid',
+                       return_value=SimpleNamespace(pw_dir=home)), \
+                 patch('gargoyl.monitor.main') as monitor_main, \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(['monitor']), 2)
+                self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
+                monitor_main.assert_not_called()
 
     def test_runtime_failure_closes_listener_and_staleness_ages_without_poll(self):
         self.monitor.tick()

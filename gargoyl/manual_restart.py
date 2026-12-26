@@ -31,7 +31,16 @@ from gargoyl.telemetry import timestamp
 
 
 def owner_home():
-    return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True)
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError as exc:
+        raise ValueError("account home unavailable") from exc
+    if not home.is_absolute():
+        raise ValueError("account home must be absolute")
+    try:
+        return home.resolve(strict=True)
+    except RuntimeError as exc:
+        raise ValueError("account home unavailable") from exc
 
 
 class ManualJournal:
