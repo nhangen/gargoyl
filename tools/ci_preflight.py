@@ -74,8 +74,8 @@ EXPECTED_DIGESTS = {
         "git": "2996bcb2b028142ffa2b7403854530b7c6d9d759",
     },
     "tools/offline_acceptance_evidence.py": {
-        "sha256": "92fc096b1dbcc01f921b21799ab5dc1077f1bc906eabd75e3142966b4db3bdec",
-        "git": "468a0519465f4b8bd02aa65f8e7f78c54c0e52b0",
+        "sha256": "ed4def6dad0e263ce735bf1015b35f121d2df444ad4b1906873ac9f6cf3c7fc6",
+        "git": "abeb44ffc9e560e82711d82ea8ca597fd2f7f453",
     },
 }
 

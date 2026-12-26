@@ -8,7 +8,7 @@ from unittest.mock import Mock
 from test_fleet_state import NOW, response
 
 from gargoyl.fleet_account import FleetError, PendingLogin
-from gargoyl.fleet_session import SessionClosed, run_session, session_lock
+from gargoyl.fleet_session import RETRY_BUDGET, SessionClosed, run_session, session_lock
 from gargoyl.fleet_state import FleetCache
 
 
@@ -445,15 +445,15 @@ class FleetSessionTests(unittest.TestCase):
             initial_token="darkbloom-at-private-restored-token",
             now=lambda: NOW,
             monotonic=lambda: 0,
-            retry_count=5,
-            retry_budget=5,
+            retry_count=RETRY_BUDGET,
         )
         lifecycle = self.cache.read_lifecycle(NOW)
         self.assertIsNotNone(lifecycle)
         self.assertEqual(lifecycle["status"], "stopped")
         self.assertEqual(lifecycle["exit_reason"], "auth_required")
         self.assertIsNone(lifecycle["exit_status"])
-        self.assertEqual(lifecycle["retry_count"], 5)
+        self.assertEqual(lifecycle["retry_count"], RETRY_BUDGET)
+        self.assertEqual(lifecycle["retry_budget"], RETRY_BUDGET)
 
     def test_retry_count_at_budget_preserves_expired_exit_reason(self):
         self.client.providers.side_effect = FleetError("expired")
@@ -467,15 +467,14 @@ class FleetSessionTests(unittest.TestCase):
             initial_token="darkbloom-at-private-restored-token",
             now=lambda: NOW,
             monotonic=lambda: 0,
-            retry_count=5,
-            retry_budget=5,
+            retry_count=RETRY_BUDGET,
         )
         lifecycle = self.cache.read_lifecycle(NOW)
         self.assertIsNotNone(lifecycle)
         self.assertEqual(lifecycle["status"], "stopped")
         self.assertEqual(lifecycle["exit_reason"], "expired")
         self.assertIsNone(lifecycle["exit_status"])
-        self.assertEqual(lifecycle["retry_count"], 5)
+        self.assertEqual(lifecycle["retry_count"], RETRY_BUDGET)
 
     def test_client_begin_unavailable_records_unknown_exit_reason(self):
         self.client.begin.side_effect = FleetError("unavailable")
