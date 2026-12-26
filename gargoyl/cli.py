@@ -108,10 +108,7 @@ def main(argv=None):
         if args.command == 'monitor':
             if args.input is None:
                 from gargoyl.manual_restart import owner_home
-                try:
-                    args.input = str(owner_home() / '.darkbloom/daemon-state.json')
-                except KeyError as exc:
-                    raise ValueError('monitor home unavailable') from exc
+                args.input = str(owner_home() / '.darkbloom/daemon-state.json')
             if args.owner_uid is None:
                 args.owner_uid = os.getuid()
             if args.host is None:
