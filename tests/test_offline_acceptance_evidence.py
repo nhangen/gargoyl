@@ -30,11 +30,11 @@ def run_runner(out, script=None, env_extra=None, *, cwd=ROOT, **streams):
                           cwd=cwd, text=True, timeout=60, env=environment, **streams)
 
 
-def run_with_broken_stream(out, stream, script=None):
+def run_with_broken_stream(out, stream, script=None, **kwargs):
     reader, writer = os.pipe()
     os.close(reader)
     with os.fdopen(writer, "wb") as broken_pipe:
-        return run_runner(out, script=script, **{stream: broken_pipe})
+        return run_runner(out, script=script, **kwargs, **{stream: broken_pipe})
 
 
 def runner_without_devnull(directory, runner=RUNNER):
@@ -222,6 +222,22 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertEqual(result.stderr, "")
             for artifact in (RUNNER_MODULE.AGGREGATE, *(f"{name}.html" for name in SCENARIO_NAMES)):
                 self.assertEqual((out / artifact).read_bytes(), (baseline / artifact).read_bytes())
+
+    def test_broken_stderr_preserves_argument_and_output_failure_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            seed = cwd / "keep.txt"
+            seed.write_bytes(b"keep this here")
+            for unbuffered in ("", "1"):
+                for out in ("", seed.name):
+                    with self.subTest(out=out, unbuffered=bool(unbuffered)):
+                        result = run_with_broken_stream(
+                            out, "stderr", cwd=cwd, env_extra={"PYTHONUNBUFFERED": unbuffered},
+                        )
+                        self.assertEqual(result.returncode, 2, result.stdout)
+                        self.assertEqual(result.stdout, "")
+                        self.assertEqual(list(cwd.iterdir()), [seed])
+                        self.assertEqual(seed.read_bytes(), b"keep this here")
 
     def test_status_uses_supplied_path_when_resolution_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
