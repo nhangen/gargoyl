@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,15 +11,75 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from textwrap import dedent
 
-from gargoyl.fleet_session import RETRY_BUDGET
-from gargoyl.native_app import SWIFT
+ALTERNATE_READER_BUDGET = 7
 
 
-class NativeSourceTests(unittest.TestCase):
-    def test_embedded_swift_uses_the_python_reader_budget(self):
-        self.assertIn(f"let kFleetReaderRetryBudget = {RETRY_BUDGET}\n", SWIFT)
-        self.assertIn(r"attempt \(attempt)/\(kFleetReaderRetryBudget)", SWIFT)
+def run_with_alternate_reader_budget(script):
+    package = Path(__file__).resolve().parents[1] / "gargoyl"
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+        fixture_package = Path(directory) / "gargoyl"
+        shutil.copytree(
+            package, fixture_package, ignore=shutil.ignore_patterns("__pycache__")
+        )
+        session = fixture_package / "fleet_session.py"
+        source, replacements = re.subn(
+            r"^RETRY_BUDGET = \d+$",
+            f"RETRY_BUDGET = {ALTERNATE_READER_BUDGET}",
+            session.read_text(),
+            flags=re.MULTILINE,
+        )
+        if replacements != 1:
+            raise AssertionError("Expected one RETRY_BUDGET definition in fleet_session.py")
+        session.write_text(source)
+        return subprocess.check_output(
+            [sys.executable, "-E", "-B", "-c", dedent(script)],
+            cwd=directory,
+            text=True,
+            timeout=15,
+        )
+
+
+def swift_with_alternate_reader_budget():
+    return run_with_alternate_reader_budget("""
+        from gargoyl.native_app import SWIFT
+
+        print(SWIFT, end="")
+    """)
+
+
+class ReaderBudgetTests(unittest.TestCase):
+    def test_lifecycle_persists_the_alternate_reader_budget(self):
+        output = run_with_alternate_reader_budget("""
+            import json
+            import os
+            from pathlib import Path
+            from unittest.mock import Mock
+
+            from gargoyl.fleet_session import SessionClosed, run_session
+            from gargoyl.fleet_state import FleetCache
+
+            def disconnect(_seconds):
+                raise SessionClosed("intentional_disconnect")
+
+            cache = FleetCache(Path.cwd() / "cache", os.getuid())
+            run_session(
+                cache, owner=lambda: True, wait=disconnect, send=lambda _: None,
+                client=Mock(),
+            )
+            print(json.dumps(cache.read_lifecycle()))
+        """)
+        lifecycle = json.loads(output)
+        self.assertEqual(lifecycle["exit_reason"], "intentional_disconnect")
+        self.assertEqual(lifecycle["retry_budget"], ALTERNATE_READER_BUDGET)
+
+    def test_embedded_swift_uses_the_alternate_reader_budget(self):
+        swift = swift_with_alternate_reader_budget()
+        self.assertIn(
+            f"\nlet kFleetReaderRetryBudget = {ALTERNATE_READER_BUDGET}\n", swift
+        )
+        self.assertIn(r"attempt \(attempt)/\(kFleetReaderRetryBudget)", swift)
 
 
 @unittest.skipUnless(
@@ -29,7 +90,7 @@ class NativeGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             root = Path(directory)
             source = root / "Gargoyl.swift"
-            source.write_text(SWIFT)
+            source.write_text(swift_with_alternate_reader_budget())
             binary = root / "fixture"
             compiled = subprocess.run(
                 [
