@@ -253,12 +253,14 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
                         self.assertEqual(seed.read_bytes(), b"keep this here")
 
     def test_status_uses_supplied_path_when_resolution_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            status = StringIO()
-            with patch.object(Path, "resolve", side_effect=OSError), redirect_stdout(status):
-                self.assertEqual(RUNNER_MODULE.main(["--out", tmp]), 0)
-            self.assertIn(f"artifacts written under {tmp}", status.getvalue())
-            self.assertTrue(self.load(tmp)["all_matched"])
+        for error in (OSError, RuntimeError):
+            with self.subTest(error=error.__name__), tempfile.TemporaryDirectory() as tmp:
+                out = Path(os.path.relpath(tmp)) / "out"
+                status = StringIO()
+                with patch.object(Path, "resolve", side_effect=error), redirect_stdout(status):
+                    self.assertEqual(RUNNER_MODULE.main(["--out", str(out)]), 0)
+                self.assertIn(f"artifacts written under {out}", status.getvalue())
+                self.assertTrue(self.load(out)["all_matched"])
 
     def test_renderer_heading_change_fails_closed_without_publishing_unmarked_html(self):
         source = RUNNER.read_text(encoding="utf-8")
