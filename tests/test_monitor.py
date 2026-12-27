@@ -224,7 +224,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertIn('http-equiv="refresh"', body)
                 self.assertIn('100', body)
                 self.assertIn('Read-only collection · Memory only', body)
-                self.assertNotIn('Repairs disabled · Memory only', body)
+                self.assertEqual(body.count('Repairs disabled'), 1)
                 self.assertIn('Provider restart unavailable', body)
                 self.assertIn('Repeat safety unverified', body)
                 for method, target, expected in (("POST", "/", 501),
