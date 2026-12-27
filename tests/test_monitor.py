@@ -297,7 +297,8 @@ class MonitorTests(unittest.TestCase):
         # hold a source; it must be refused before monitor startup (issue #148).
         file_home = self.directory / 'account-home-file'
         file_home.write_text('not a directory')
-        for home in ('', relative_home, str(loop), str(file_home)):
+        missing_home = self.directory / 'account-home-missing'
+        for home in ('', relative_home, str(loop), str(file_home), str(missing_home)):
             with self.subTest(home=home), \
                  patch('gargoyl.manual_restart.pwd.getpwuid',
                        return_value=SimpleNamespace(pw_dir=home)), \

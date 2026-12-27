@@ -289,7 +289,7 @@ class ManualRestartTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()) as out,
                     contextlib.redirect_stderr(io.StringIO()) as err,
                 ):
-                    main(
+                    code = main(
                         [
                             "tools",
                             "inspect",
@@ -303,6 +303,7 @@ class ManualRestartTests(unittest.TestCase):
                             "/synthetic/provider",
                         ]
                     )
+                    self.assertEqual(code, 1)
                     self.assertEqual(err.getvalue(), "")
                     self.assertIn("snapshot", json.loads(out.getvalue()))
 
