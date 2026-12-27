@@ -76,8 +76,12 @@ class ReaderBudgetTests(unittest.TestCase):
 
     def test_embedded_swift_uses_the_alternate_reader_budget(self):
         swift = swift_with_alternate_reader_budget()
-        self.assertIn(
-            f"\nlet kFleetReaderRetryBudget = {ALTERNATE_READER_BUDGET}\n", swift
+        declaration_prefix = "let kFleetReaderRetryBudget = "
+        declarations = [
+            line for line in swift.splitlines() if line.startswith(declaration_prefix)
+        ]
+        self.assertEqual(
+            declarations, [f"{declaration_prefix}{ALTERNATE_READER_BUDGET}"]
         )
         self.assertIn(r"attempt \(attempt)/\(kFleetReaderRetryBudget)", swift)
 
