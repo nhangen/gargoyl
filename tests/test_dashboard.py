@@ -106,6 +106,50 @@ class DashboardTests(unittest.TestCase):
         data['collected_at'] = '2026-01-01T00:01:00Z'
         self.assertEqual(project([data])['latest']['daemon_state'][0]['state'], 'unknown')
 
+    def test_ttl_distinguishes_reported_unknown_expired_value_and_missing_host(self):
+        missing_host = '00000000-0000-4000-8000-000000000002'
+        expected_hosts = [HOST, missing_host]
+        reports = [
+            snapshot(value=None, state='unknown', ttl=60),
+            snapshot(source='coordinator', ttl=60),
+            snapshot('heartbeat_age_seconds', 0, 'collector', at='2026-01-01T00:00:30Z'),
+        ]
+        expires_at = '2026-01-01T00:01:00Z'
+        expired_at = '2026-01-01T00:01:00.000001Z'
+        for now, observed_state in ((expires_at, 'observed'), (expired_at, 'stale')):
+            with self.subTest(now=now):
+                reported, missing = build_dashboard(reports, expected_hosts, now)['hosts']
+                self.assertEqual(reported['host_id'], HOST)
+                observations = {
+                    item['source']: (item['state'], item['reported_state'], item['value'])
+                    for item in reported['latest']['daemon_state']
+                }
+                self.assertEqual(observations, {
+                    'daemon': ('unknown', 'unknown', None),
+                    'coordinator': (observed_state, 'observed', 'running'),
+                })
+                self.assertEqual(missing['host_id'], missing_host)
+                self.assertEqual(missing['latest']['daemon_state'], [])
+                self.assertIn('missing_collector_heartbeat', missing['incidents'])
+
+                page = render_dashboard(reports, expected_hosts, now)
+                reported_local, missing_local = [
+                    page.split(f'aria-label="Local liveness evidence for host {host}">', 1)[1]
+                    .split('</table>', 1)[0]
+                    for host in expected_hosts
+                ]
+                reported_availability = page.split(
+                    f'aria-label="All availability evidence for host {HOST}">', 1
+                )[1].split('</table>', 1)[0]
+                self.assertIn('<th>daemon_state</th><td>unknown (reported: unknown)</td><td>—</td>',
+                              reported_local)
+                self.assertIn(
+                    f'<th>daemon_state</th><td>{observed_state} (reported: observed)</td><td>running</td>',
+                    reported_availability,
+                )
+                self.assertIn('<th>daemon_state</th><td>unknown</td><td colspan="4">No report</td>',
+                              missing_local)
+
     def test_heartbeat_value_and_elapsed_time_both_count(self):
         data = [snapshot('heartbeat_age_seconds', 290, 'collector')]
         self.assertNotIn('collector_heartbeat_not_current', project(data)['incidents'])
