@@ -83,7 +83,10 @@ class ReaderBudgetTests(unittest.TestCase):
         self.assertEqual(
             declarations, [f"{declaration_prefix}{ALTERNATE_READER_BUDGET}"]
         )
-        self.assertIn(r"attempt \(attempt)/\(kFleetReaderRetryBudget)", swift)
+        status_marker = r"attempt \(attempt)/\(kFleetReaderRetryBudget)"
+        self.assertTrue(
+            status_marker in swift, f"Swift retry status is missing {status_marker!r}"
+        )
 
 
 @unittest.skipUnless(
