@@ -159,7 +159,7 @@ class LocalMonitor:
         page = render_dashboard(samples[-1:], [self.identity], now, extra_nav=extra_nav)
         summary = ('<section id="local-collection-summary" aria-label="Live collection"><h2>Local collection</h2>'
                    f'<p>{count} completed polls · {self.interval:g}s interval · '
-                   'Repairs disabled · Memory only</p>')
+                   'Read-only collection · Memory only</p>')
         if samples:
             fields = samples[-1]['fields']
             summary += '<p>Latest source read: <strong>' + escape(fields['error_code']['value']) + '</strong>. '
@@ -334,7 +334,7 @@ def main(args):
                   if tools.restart else 'Manual restart not enabled in the console.', flush=True)
         return run_monitor(monitor, port=args.port, stop=stop, ready=ready, tools=tools)
     except Exception:
-        print('Local monitoring failed; listener stopped. No repair attempted.', file=sys.stderr)
+        print('Local monitoring failed. Listener stopped.', file=sys.stderr)
         return 1
     finally:
         for sig, handler in previous.items():
