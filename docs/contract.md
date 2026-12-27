@@ -32,7 +32,8 @@ out of scope until an explicit currency contract is added.
 encoding enforce it before outbound persistence/transmission, as does decoding on
 inbound bytes (including whitespace). Encrypted records add exactly 32 bytes of
 header/nonce/tag overhead, so their maximum is 65568 bytes.
-Consumers must validate complete snapshots before reading fields.
+Consumers must validate complete snapshots before reading fields. Missing fields mean
+unknown, never zero/healthy.
 `effective_state(field, now_utc_string)` derives a read-time state for a reported field:
 
 - **Missing evidence.** An omitted field contributes no observation from that
