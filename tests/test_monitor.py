@@ -13,11 +13,12 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 import uuid
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from gargoyl.cli import main
 from gargoyl.monitor import (
@@ -27,6 +28,7 @@ from gargoyl.monitor import (
     status,
     traffic_window,
 )
+from gargoyl.operator_console import OperatorTools
 
 HOST = '00000000-0000-4000-8000-000000000001'
 NOW = '2026-10-30T12:00:00Z'
@@ -221,7 +223,8 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertIn('http-equiv="refresh"', body)
                 self.assertIn('100', body)
-                self.assertIn('Repairs disabled', body)
+                self.assertIn('Read-only collection · Memory only', body)
+                self.assertEqual(body.count('Repairs disabled'), 1)
                 self.assertIn('Provider restart unavailable', body)
                 self.assertIn('Repeat safety unverified', body)
                 for method, target, expected in (("POST", "/", 501),
@@ -339,6 +342,46 @@ class MonitorTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(status(ports[0]), 1)
 
+    def test_cli_poll_failure_after_private_restart_submission(self):
+        restart = Mock()
+        poll = Mock(side_effect=[None, OSError(errno.EADDRINUSE, 'fixture poll failure')])
+        submissions = []
+
+        def build_tools(args, monitor):
+            return OperatorTools(monitor, executable=None, executable_info={},
+                                 environment={}, restart=restart)
+
+        def run_with_submission(monitor, *, port, stop, ready, tools):
+            def submit_restart(bound_port):
+                ready(bound_port)
+                authority = f'127.0.0.1:{bound_port}'
+                form = urllib.parse.urlencode(dict(nonce=tools.issue('restart'),
+                                                   target='fixture-target', confirm=HOST[:8]))
+                connection = http.client.HTTPConnection(authority, timeout=5)
+                with contextlib.closing(connection):
+                    connection.request('POST', tools.base + '/restart', body=form, headers={
+                        'Content-Type': 'application/x-www-form-urlencoded', 'Origin': f'http://{authority}',
+                    })
+                    response = connection.getresponse()
+                    response.read()
+                    submissions.append(response.status)
+                monitor.request_poll()
+
+            with patch.object(monitor, 'tick', poll):
+                return run_monitor(monitor, port=port, stop=stop, ready=submit_restart, tools=tools)
+
+        with patch('gargoyl.monitor.build_operator_tools', side_effect=build_tools), \
+             patch('gargoyl.monitor.run_monitor', side_effect=run_with_submission), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = main(['monitor', '--input', str(self.path), '--owner-uid', str(os.getuid()),
+                         '--host', HOST, '--port', '0', '--operator-tools', '--enable-restart'])
+        self.assertEqual(code, 1)
+        self.assertEqual(submissions, [303])
+        restart.start.assert_called_once()
+        self.assertEqual(restart.start.call_args.kwargs['confirmed_token'], 'fixture-target')
+        self.assertEqual(poll.call_count, 2)
+        self.assertEqual(err.getvalue(), 'Local monitoring failed.\n')
+
     def test_invalid_source_configuration_exits_two_before_read_or_bind(self):
         # Finalize unrelated earlier tests before capturing exact CLI stderr.
         gc.collect()
@@ -431,6 +474,25 @@ class MonitorTests(unittest.TestCase):
             self.assertTrue(self.exchange(viewer).startswith(b'HTTP/1.0 200'))
             self.assertEqual(viewer.server_address[0], '127.0.0.1')
             self.assertEqual(viewer.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT), 0)
+
+    def test_cli_bind_failure_reports_monitor_failure_with_incumbent_still_reachable(self):
+        self.monitor.tick()
+        with MonitorViewer(self.monitor, [HOST], clock=lambda: NOW) as viewer:
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                code = main(['monitor', '--input', str(self.path), '--owner-uid', str(os.getuid()),
+                             '--host', HOST, '--port', str(viewer.server_port)])
+            self.assertEqual(code, 1)
+            self.assertEqual(err.getvalue(), 'Local monitoring failed: the port is already in use.\n')
+            self.assertTrue(self.exchange(viewer).startswith(b'HTTP/1.0 200'))
+
+    def test_cli_bind_failure_other_than_occupied_port_keeps_the_general_message(self):
+        denied = PermissionError(errno.EACCES, 'fixture bind failure')
+        with patch.object(MonitorViewer, 'server_bind', side_effect=denied), \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            code = main(['monitor', '--input', str(self.path), '--owner-uid', str(os.getuid()),
+                         '--host', HOST, '--port', '0'])
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue(), 'Local monitoring failed.\n')
 
     def test_configuration_and_restart_clear_memory(self):
         self.monitor.tick()
