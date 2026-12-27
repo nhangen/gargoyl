@@ -131,20 +131,23 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(missing['latest']['daemon_state'], [])
                 self.assertIn('missing_collector_heartbeat', missing['incidents'])
 
-        page = render_dashboard(reports, expected_hosts, expired_at)
-        reported_local, missing_local = [
-            page.split(f'aria-label="Local liveness evidence for host {host}">', 1)[1]
-            .split('</table>', 1)[0]
-            for host in expected_hosts
-        ]
-        reported_availability = page.split(f'aria-label="All availability evidence for host {HOST}">', 1)[1]
-        reported_availability = reported_availability.split('</table>', 1)[0]
-        self.assertIn('<th>daemon_state</th><td>unknown (reported: unknown)</td><td>—</td>',
-                      reported_local)
-        self.assertIn('<th>daemon_state</th><td>stale (reported: observed)</td><td>running</td>',
-                      reported_availability)
-        self.assertIn('<th>daemon_state</th><td>unknown</td><td colspan="4">No report</td>',
-                      missing_local)
+                page = render_dashboard(reports, expected_hosts, now)
+                reported_local, missing_local = [
+                    page.split(f'aria-label="Local liveness evidence for host {host}">', 1)[1]
+                    .split('</table>', 1)[0]
+                    for host in expected_hosts
+                ]
+                reported_availability = page.split(
+                    f'aria-label="All availability evidence for host {HOST}">', 1
+                )[1].split('</table>', 1)[0]
+                self.assertIn('<th>daemon_state</th><td>unknown (reported: unknown)</td><td>—</td>',
+                              reported_local)
+                self.assertIn(
+                    f'<th>daemon_state</th><td>{observed_state} (reported: observed)</td><td>running</td>',
+                    reported_availability,
+                )
+                self.assertIn('<th>daemon_state</th><td>unknown</td><td colspan="4">No report</td>',
+                              missing_local)
 
     def test_heartbeat_value_and_elapsed_time_both_count(self):
         data = [snapshot('heartbeat_age_seconds', 290, 'collector')]
