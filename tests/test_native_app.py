@@ -77,10 +77,12 @@ class ReaderBudgetTests(unittest.TestCase):
     def test_embedded_swift_uses_the_alternate_reader_budget(self):
         swift = swift_with_alternate_reader_budget()
         declaration_prefix = "let kFleetReaderRetryBudget = "
+        declaration_pattern = re.compile(
+            r"\s*(?:(?:private|fileprivate|internal|package|public)\s+)?"
+            r"let\s+kFleetReaderRetryBudget\b"
+        )
         declarations = [
-            line
-            for line in swift.splitlines()
-            if re.match(r"\s*let\s+kFleetReaderRetryBudget\b", line)
+            line for line in swift.splitlines() if declaration_pattern.match(line)
         ]
         self.assertEqual(
             declarations, [f"{declaration_prefix}{ALTERNATE_READER_BUDGET}"]
