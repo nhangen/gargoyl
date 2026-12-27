@@ -19,14 +19,15 @@ _SPEC = importlib.util.spec_from_file_location("offline_acceptance_evidence", RU
 RUNNER_MODULE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(RUNNER_MODULE)
 SCENARIO_NAMES = ("missing_offline_host", "stale_snapshot", "clock_skew_reference", "coordinator_disagreement")
+CLOSE_STDERR = ("/bin/sh", "-c", 'exec "$@" 2>&-', "sh")
 
 
-def run_runner(out, script=None, env_extra=None, *, cwd=ROOT, **streams):
+def run_runner(out, script=None, env_extra=None, *, cwd=ROOT, launcher=(), **streams):
     environment = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONWARNINGS": "ignore"}
     if env_extra:
         environment.update(env_extra)
     streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **streams}
-    return subprocess.run([sys.executable, str(script or RUNNER), "--out", str(out)],
+    return subprocess.run([*launcher, sys.executable, str(script or RUNNER), "--out", str(out)],
                           cwd=cwd, text=True, timeout=60, env=environment, **streams)
 
 
@@ -183,6 +184,13 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             for artifact in (out / RUNNER_MODULE.AGGREGATE, *out.glob("*.html")):
                 self.assertEqual((broken_out / artifact.name).read_bytes(), artifact.read_bytes())
 
+            missing_stderr_out = Path(tmp) / "missing-stderr"
+            result = run_runner(missing_stderr_out, script=copy, launcher=CLOSE_STDERR)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            for artifact in (out / RUNNER_MODULE.AGGREGATE, *out.glob("*.html")):
+                self.assertEqual((missing_stderr_out / artifact.name).read_bytes(), artifact.read_bytes())
+
     def test_output_requirement_is_enforced(self):
         result = subprocess.run([sys.executable, str(RUNNER)], cwd=ROOT,
                                 capture_output=True, text=True, timeout=60,
@@ -202,6 +210,11 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertIn("--out must not be empty", result.stderr)
             self.assertEqual(list(cwd.iterdir()), [unrelated])
             self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep this here")
+
+            result = run_runner("", cwd=cwd, launcher=CLOSE_STDERR)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(list(cwd.iterdir()), [unrelated])
 
             result = run_runner(".", cwd=cwd)
             self.assertEqual(result.returncode, 0, result.stderr)

@@ -308,6 +308,8 @@ def _build_and_publish(out, names, staging):
 
 
 def _report(message, stream, *, end="\n"):
+    if stream is None:
+        return
     try:
         print(message, file=stream, end=end, flush=True)
     except OSError:
@@ -322,6 +324,11 @@ def _report(message, stream, *, end="\n"):
 
 
 class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        if sys.stderr is None:
+            self.exit(2)
+        super().error(message)
+
     def _print_message(self, message, file=None):
         if message:
             _report(message, file, end="")
