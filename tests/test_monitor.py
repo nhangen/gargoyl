@@ -307,6 +307,14 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
                 monitor_main.assert_not_called()
 
+    def test_cli_monitor_rejects_missing_account_record_before_startup(self):
+        with patch('gargoyl.manual_restart.pwd.getpwuid', side_effect=KeyError), \
+             patch('gargoyl.monitor.main') as monitor_main, \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(['monitor']), 2)
+            self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
+            monitor_main.assert_not_called()
+
     def test_runtime_failure_closes_listener_and_staleness_ages_without_poll(self):
         self.monitor.tick()
         page = self.monitor.render_page('2026-10-30T12:02:00Z')
