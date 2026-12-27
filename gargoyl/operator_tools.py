@@ -53,8 +53,8 @@ def main(argv):
     except ValueError:
         print("Invalid operator configuration.", file=sys.stderr)
         return 2
-    directory = str(owner_home() / ".gargoyl-manual-restart")
     try:
+        directory = str(owner_home() / ".gargoyl-manual-restart")
         if args.action == "inspect":
             d = LocalDiagnostics(
                 executable=args.provider_executable,

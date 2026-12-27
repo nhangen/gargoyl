@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from gargoyl.cli import main
@@ -236,6 +237,22 @@ class ManualRestartTests(unittest.TestCase):
                 1,
             )
             preflight.assert_not_called()
+
+    def test_tools_report_unusable_account_home_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file_home = Path(directory) / "account-home-file"
+            file_home.write_text("not a directory")
+            for home in (file_home, Path(directory) / "missing"):
+                with (
+                    self.subTest(home=home.name),
+                    patch(
+                        "gargoyl.manual_restart.pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(home)),
+                    ),
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    self.assertEqual(main(["tools", "reconcile"]), 1)
+                    self.assertIn("Operator action unavailable", err.getvalue())
 
     def test_clock_and_new_timestamp_cannot_retarget_confirmation(self):
         newer = copy.deepcopy(TARGET)
