@@ -306,7 +306,8 @@ class MonitorTests(unittest.TestCase):
     def test_cli_monitor_reports_missing_operator_account_before_startup(self):
         executable = self.directory / 'provider'
         executable.touch(mode=0o700)
-        with patch('gargoyl.darkbloom_cli.pwd.getpwuid', side_effect=KeyError) as lookup, \
+        with patch('gargoyl.collector_local_diagnostics.MacOSProcessVerifier'), \
+             patch('gargoyl.darkbloom_cli.pwd.getpwuid', side_effect=KeyError) as lookup, \
              patch('gargoyl.monitor.run_monitor') as start, \
              contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(main(['monitor', '--input', str(self.path),
