@@ -38,9 +38,12 @@ def owner_home():
     if not home.is_absolute():
         raise ValueError("account home must be absolute")
     try:
-        return home.resolve(strict=True)
+        home = home.resolve(strict=True)
     except RuntimeError as exc:
         raise ValueError("account home unavailable") from exc
+    if not home.is_dir():
+        raise ValueError("account home unavailable")
+    return home
 
 
 class ManualJournal:
