@@ -1,6 +1,7 @@
 import contextlib
 import copy
 import io
+import itertools
 import json
 import os
 import subprocess
@@ -242,17 +243,32 @@ class ManualRestartTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             file_home = Path(directory) / "account-home-file"
             file_home.write_text("not a directory")
-            for home in (file_home, Path(directory) / "missing"):
+            restart = [
+                "restart",
+                "--input",
+                "/synthetic/daemon-state.json",
+                "--owner-uid",
+                str(os.getuid()),
+                "--provider-executable",
+                "/synthetic/provider",
+            ]
+            for home, action in itertools.product(
+                (file_home, Path(directory) / "missing"), (["reconcile"], restart)
+            ):
                 with (
-                    self.subTest(home=home.name),
+                    self.subTest(home=home.name, action=action[0]),
                     patch(
                         "gargoyl.manual_restart.pwd.getpwuid",
                         return_value=SimpleNamespace(pw_dir=str(home)),
                     ),
                     contextlib.redirect_stderr(io.StringIO()) as err,
                 ):
-                    self.assertEqual(main(["tools", "reconcile"]), 1)
-                    self.assertIn("Operator action unavailable", err.getvalue())
+                    self.assertEqual(main(["tools", *action]), 1)
+                    self.assertEqual(
+                        err.getvalue(),
+                        "Operator action unavailable: the account home could not be used. "
+                        "Nothing was run.\n",
+                    )
 
     def test_tools_inspect_reports_without_a_usable_account_home(self):
         with tempfile.TemporaryDirectory() as directory:

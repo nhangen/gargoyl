@@ -90,7 +90,14 @@ def main(argv):
                 )
             )
             return 0 if not item.result.errors else 1
-        directory = str(owner_home() / ".gargoyl-manual-restart")
+        try:
+            directory = str(owner_home() / ".gargoyl-manual-restart")
+        except (OSError, ValueError):
+            print(
+                "Operator action unavailable: the account home could not be used. Nothing was run.",
+                file=sys.stderr,
+            )
+            return 1
         if args.action == "reconcile" and args.record:
             from gargoyl.manual_restart import reconcile_operation
 
