@@ -37,6 +37,23 @@ def run_with_broken_stream(out, stream, script=None):
         return run_runner(out, script=script, **{stream: broken_pipe})
 
 
+def runner_without_devnull(directory, runner=RUNNER):
+    script = directory / "unavailable_devnull.py"
+    script.write_text(f"""
+import os
+import runpy
+import sys
+
+def deny_devnull(event, args):
+    if event == "open" and args[0] == os.devnull:
+        raise PermissionError("discard device unavailable")
+
+sys.addaudithook(deny_devnull)
+runpy.run_path({str(runner)!r}, run_name="__main__")
+""", encoding="utf-8")
+    return script
+
+
 class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
     def load(self, tmp):
         path = Path(tmp) / "offline_acceptance_evidence.json"
@@ -159,7 +176,8 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
                 self.assertNotIn(f"{RUNNER_MODULE.MARKER} (FAIL)", unaffected_page)
 
             broken_out = Path(tmp) / "broken-stderr"
-            result = run_with_broken_stream(broken_out, "stderr", script=copy)
+            script = runner_without_devnull(Path(tmp), runner=copy)
+            result = run_with_broken_stream(broken_out, "stderr", script=script)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stdout, "")
             for artifact in (out / RUNNER_MODULE.AGGREGATE, *out.glob("*.html")):
@@ -194,13 +212,16 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
 
     def test_broken_stdout_preserves_success_and_committed_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = run_with_broken_stream(tmp, "stdout")
+            root = Path(tmp)
+            baseline = root / "baseline"
+            out = root / "broken-stdout"
+            self.assertEqual(run_runner(baseline).returncode, 0)
+            script = runner_without_devnull(root)
+            result = run_with_broken_stream(out, "stdout", script=script)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr, "")
-            self.assertTrue(self.load(tmp)["all_matched"])
-            for name in SCENARIO_NAMES:
-                page = (Path(tmp) / f"{name}.html").read_text(encoding="utf-8")
-                self.assertIn(f"{RUNNER_MODULE.MARKER} (PASS)", page)
+            for artifact in (RUNNER_MODULE.AGGREGATE, *(f"{name}.html" for name in SCENARIO_NAMES)):
+                self.assertEqual((out / artifact).read_bytes(), (baseline / artifact).read_bytes())
 
     def test_status_uses_supplied_path_when_resolution_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

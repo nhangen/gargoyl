@@ -313,8 +313,10 @@ def report_published_result(message, stream):
     except OSError:
         if __name__ == "__main__":
             # A second flush at interpreter shutdown can replace the exit code with 120.
-            with open(os.devnull, "wb") as discard:
-                os.dup2(discard.fileno(), stream.fileno())
+            try:
+                stream.close()
+            except OSError:
+                pass
     except UnicodeError:
         pass
 
