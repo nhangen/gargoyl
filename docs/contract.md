@@ -32,9 +32,22 @@ out of scope until an explicit currency contract is added.
 encoding enforce it before outbound persistence/transmission, as does decoding on
 inbound bytes (including whitespace). Encrypted records add exactly 32 bytes of
 header/nonce/tag overhead, so their maximum is 65568 bytes.
-`effective_state(field, now_utc_string)` computes read-time staleness and future-clock unknown.
-Consumers must validate complete snapshots before reading fields. Missing fields mean
-unknown, never zero/healthy. Missing heartbeat is a consumer incident decision.
+Consumers must validate complete snapshots before reading fields.
+`effective_state(field, now_utc_string)` derives a read-time state for a reported field:
+
+- **Missing evidence.** An absent host or omitted field has no observation row and
+  no reported state. The dashboard displays `unknown` with `No report` and flags
+  an expected host with no report as missing its collector heartbeat.
+- **Reported unknown.** An `unknown` report carries a null value and retains
+  `unknown` after its TTL. A `blocked` report likewise carries a null value and
+  retains `blocked` after its TTL.
+- **Expired observation.** An `observed` field stays current through its TTL and
+  reads as `stale` once its age exceeds the TTL. A producer-reported `stale`
+  field already carries a historical value and reads as `stale`.
+
+A future field timestamp yields an effective state of `unknown`. The dashboard
+also reads fields from future-dated snapshots as `unknown`. Its evidence history
+retains each report's `value` and `reported_state` alongside the effective `state`.
 
 Classes of data: safe = listed enum/aggregate observations; sensitive = local host labels,
 model names and operational detail (not accepted in this contract); prohibited = prompts,
