@@ -7,8 +7,9 @@ entry paths at a fixed reference time, and asserts hand-computed effective label
 statically marked OFFLINE FIXTURE SOFTWARE EVIDENCE; no health inference, provider
 action, network use or real fleet status is produced or implied. Each run invalidates
 the previous publication before generation and publishes its JSON and HTML together.
-Exit 0 for matching labels, 1 for label mismatches, or 2 for CLI, generation or
-output errors.
+Exit 0 for matching labels, 1 for label mismatches, or 2 for argument,
+generation or artifact publication errors. Status reporting after a bundle
+is published is best effort.
 """
 
 import argparse
@@ -306,45 +307,83 @@ def _build_and_publish(out, names, staging):
     return scenarios, all_matched
 
 
+def _report(message, stream, *, end="\n"):
+    if stream is None:
+        return
+    try:
+        print(message, file=stream, end=end, flush=True)
+    except OSError:
+        if __name__ == "__main__":
+            # A second flush at interpreter shutdown can replace the exit code with 120.
+            try:
+                stream.close()
+            except OSError:
+                pass
+    except ValueError:
+        pass
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        if sys.stderr is None:
+            self.exit(2)
+        super().error(message)
+
+    def _print_message(self, message, file=None):
+        if message:
+            _report(message, file, end="")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, help="directory for offline fixture artifacts")
     args = parser.parse_args(argv)
+    if args.out == "":
+        parser.error("--out must not be empty")
     out = Path(args.out)
     # Issue #75: distinguish generation/output errors (exit 2) from label
     # mismatches (exit 1) so the outcome is unambiguous.
     try:
         if out.exists() and not out.is_dir():
-            print("Output path must be a directory; artifacts not written.", file=sys.stderr)
+            _report("Output path must be a directory; artifacts not written.", sys.stderr)
             return 2
         out.mkdir(parents=True, exist_ok=True)
     except OSError:
-        print("Output directory unavailable.", file=sys.stderr)
+        _report("Output directory unavailable.", sys.stderr)
         return 2
     try:
         scenarios, all_matched = build_artifacts(out)
     except OutputLayoutError:
-        print("No new run started. Existing artifact paths may contain earlier evidence. "
-              "Choose a fresh output directory.", file=sys.stderr)
+        _report(
+            "No new run started. Existing artifact paths may contain earlier evidence. "
+            "Choose a fresh output directory.", sys.stderr,
+        )
         return 2
     except OutputInvalidationError:
-        print("Could not clear existing offline evidence. Output may belong to an earlier run.", file=sys.stderr)
+        _report("Could not clear existing offline evidence. Output may belong to an earlier run.", sys.stderr)
         return 2
     except FixtureMarkupError as error:
-        print("Offline fixture artifacts unavailable:", error, file=sys.stderr)
+        _report(f"Offline fixture artifacts unavailable: {error}", sys.stderr)
         return 2
     except Exception:
-        print("Offline fixture artifacts unavailable: generation or publication failed.", file=sys.stderr)
+        _report("Offline fixture artifacts unavailable: generation or publication failed.", sys.stderr)
         return 2
-    directory = out.resolve()
     if all_matched:
-        print(f"{MARKER} scenarios match hand-computed labels; artifacts written under {directory}")
+        try:
+            directory = out.resolve()
+        except (OSError, RuntimeError):
+            directory = out
+        _report(
+            f"{MARKER} scenarios match hand-computed labels; artifacts written under {directory}", sys.stdout,
+        )
         return 0
     for scenario in scenarios.values():
         for record in scenario["checks"]:
             if not record["matched"]:
-                print(f"mismatch [{scenario['scenario']}] {record['label']}: "
-                      f"expected {record['expected']!r}, got {record['actual']!r}", file=sys.stderr)
+                _report(
+                    f"mismatch [{scenario['scenario']}] {record['label']}: "
+                    f"expected {record['expected']!r}, got {record['actual']!r}", sys.stderr,
+                )
     return 1
 
 

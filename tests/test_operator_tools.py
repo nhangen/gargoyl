@@ -329,6 +329,8 @@ class ConsoleHttpTests(Base):
     def test_public_page_has_no_token_or_actions_and_private_area_requires_token(self):
         status, _, page = self.request('GET', '/', origin=False)
         self.assertEqual(status, 200)
+        self.assertIn('Read-only collection · Memory only', page)
+        self.assertNotIn('Repairs disabled', page)
         self.assertNotIn(self.tools.token, page)
         self.assertNotIn('<form', page)
         self.assertIn('private link printed', page)
