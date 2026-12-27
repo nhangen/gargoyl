@@ -311,6 +311,41 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
                 monitor_main.assert_not_called()
 
+    def test_cli_monitor_reports_missing_operator_account_before_startup(self):
+        executable = self.directory / 'provider'
+        executable.touch(mode=0o700)
+        with patch('gargoyl.collector_local_diagnostics.MacOSProcessVerifier'), \
+             patch('gargoyl.darkbloom_cli.pwd.getpwuid', side_effect=KeyError) as lookup, \
+             patch('gargoyl.monitor.run_monitor') as start, \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(['monitor', '--input', str(self.path),
+                                   '--provider-executable', str(executable),
+                                   '--operator-tools', '--enable-restart']), 2)
+        self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
+        lookup.assert_called_once_with(os.getuid())
+        start.assert_not_called()
+
+    def test_cli_monitor_rejects_operator_account_home_that_is_not_a_directory(self):
+        executable = self.directory / 'provider'
+        executable.touch(mode=0o700)
+        not_directory = self.directory / 'home-file'
+        not_directory.touch()
+        for home in (str(not_directory), str(self.directory / 'absent'), '.'):
+            with self.subTest(home=home), \
+                 patch('gargoyl.collector_local_diagnostics.MacOSProcessVerifier'), \
+                 patch('gargoyl.darkbloom_cli.pwd.getpwuid',
+                       return_value=SimpleNamespace(pw_dir=home, pw_name='owner')) as lookup, \
+                 patch('gargoyl.operator_console.inspect_executable') as inspect, \
+                 patch('gargoyl.monitor.run_monitor') as start, \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(['monitor', '--input', str(self.path),
+                                       '--provider-executable', str(executable),
+                                       '--operator-tools']), 2)
+                self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
+                lookup.assert_called_once_with(os.getuid())
+                inspect.assert_not_called()
+                start.assert_not_called()
+
     def test_cli_monitor_rejects_missing_account_record_before_startup(self):
         with patch('gargoyl.manual_restart.pwd.getpwuid', side_effect=KeyError), \
              patch('gargoyl.monitor.main') as monitor_main, \

@@ -59,9 +59,14 @@ def executable_digest(path):
 
 def cli_environment(owner_uid):
     """Minimal explicit environment; nothing is inherited from the monitor's parent."""
-    home = pwd.getpwuid(owner_uid).pw_dir
-    return {'HOME': home, 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LANG': 'C',
-            'NO_COLOR': '1', 'TERM': 'dumb', 'USER': pwd.getpwuid(owner_uid).pw_name}
+    try:
+        account = pwd.getpwuid(owner_uid)
+    except KeyError as exc:
+        raise ValueError('owner account unavailable') from exc
+    if not os.path.isabs(account.pw_dir) or not os.path.isdir(account.pw_dir):
+        raise ValueError('owner account home unavailable')
+    return {'HOME': account.pw_dir, 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LANG': 'C',
+            'NO_COLOR': '1', 'TERM': 'dumb', 'USER': account.pw_name}
 
 
 @dataclass(frozen=True)
