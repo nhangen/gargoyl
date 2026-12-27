@@ -344,7 +344,7 @@ class MonitorTests(unittest.TestCase):
 
     def test_cli_poll_failure_after_private_restart_submission(self):
         restart = Mock()
-        poll = Mock(side_effect=[None, OSError('fixture poll failure')])
+        poll = Mock(side_effect=[None, OSError(errno.EADDRINUSE, 'fixture poll failure')])
         submissions = []
 
         def build_tools(args, monitor):
@@ -482,7 +482,7 @@ class MonitorTests(unittest.TestCase):
                 code = main(['monitor', '--input', str(self.path), '--owner-uid', str(os.getuid()),
                              '--host', HOST, '--port', str(viewer.server_port)])
             self.assertEqual(code, 1)
-            self.assertEqual(err.getvalue(), 'Local monitoring failed.\n')
+            self.assertEqual(err.getvalue(), 'Local monitoring failed: the port is already in use.\n')
             self.assertTrue(self.exchange(viewer).startswith(b'HTTP/1.0 200'))
 
     def test_configuration_and_restart_clear_memory(self):

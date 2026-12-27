@@ -3,6 +3,7 @@
 Only normalized evidence is retained, in bounded process memory. No keys, durable
 plaintext spool, producer commands, enrollment, delivery or repair capability.
 """
+import errno
 import http.client
 import json
 import math
@@ -218,10 +219,19 @@ class MonitorViewer(EvidenceViewer):
         return self.reader.render_page(now)
 
 
+class PortInUseError(OSError):
+    """The viewer could not bind because its port is already in use."""
+
+
 def run_monitor(monitor, *, port=8765, stop=None, ready=None, tools=None):
     """Run until stop; caller owns signal handling. Always close and join viewer."""
     stop = stop or threading.Event()
-    viewer = MonitorViewer(monitor, [monitor.identity], port=port, refresh_seconds=2, tools=tools)
+    try:
+        viewer = MonitorViewer(monitor, [monitor.identity], port=port, refresh_seconds=2, tools=tools)
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            raise PortInUseError(*error.args) from error
+        raise
     thread = threading.Thread(target=viewer.serve_forever, name='gargoyl-viewer', daemon=True)
     try:
         monitor.tick(stop_event=stop)
@@ -333,6 +343,9 @@ def main(args):
             print('Manual restart available in the operator tools (typed confirmation; shares the CLI gate).'
                   if tools.restart else 'Manual restart not enabled in the console.', flush=True)
         return run_monitor(monitor, port=args.port, stop=stop, ready=ready, tools=tools)
+    except PortInUseError:
+        print('Local monitoring failed: the port is already in use.', file=sys.stderr)
+        return 1
     except Exception:
         print('Local monitoring failed.', file=sys.stderr)
         return 1

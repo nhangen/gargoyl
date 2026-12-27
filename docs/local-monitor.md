@@ -74,7 +74,8 @@ does not activate encrypted durable fleet spooling, mTLS delivery, registry gran
 or multi-host ingestion. Those existing APIs require separately supplied keys and
 explicit deployment configuration. This avoids introducing credentials to the
 read-only pilot. Collection/storage failures stop the process with exit 1 and a
-fixed error; source read failures keep polling for recovery. Invalid caller
+fixed error; source read failures keep polling for recovery. If the port is already
+in use, the monitor also exits 1, and the fixed error says so. Invalid caller
 configuration exits 2 before opening the source or binding the listener. The source
 path must be an absolute UTF-8 string of at most 4096 characters with no empty,
 `.` or `..` components or NUL characters; the expected UID must be an integer
