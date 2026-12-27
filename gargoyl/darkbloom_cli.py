@@ -63,6 +63,8 @@ def cli_environment(owner_uid):
         account = pwd.getpwuid(owner_uid)
     except KeyError as exc:
         raise ValueError('owner account unavailable') from exc
+    if not os.path.isabs(account.pw_dir) or not os.path.isdir(account.pw_dir):
+        raise ValueError('owner account home unavailable')
     return {'HOME': account.pw_dir, 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LANG': 'C',
             'NO_COLOR': '1', 'TERM': 'dumb', 'USER': account.pw_name}
 
