@@ -293,7 +293,12 @@ class MonitorTests(unittest.TestCase):
         loop = self.directory / 'account-home-loop'
         loop.symlink_to(loop)
         relative_home = os.path.relpath(self.directory)
-        for home in ('', relative_home, str(loop)):
+        # A home pointing at a regular file passes strict resolution but cannot
+        # hold a source; it must be refused before monitor startup (issue #148).
+        file_home = self.directory / 'account-home-file'
+        file_home.write_text('not a directory')
+        missing_home = self.directory / 'account-home-missing'
+        for home in ('', relative_home, str(loop), str(file_home), str(missing_home)):
             with self.subTest(home=home), \
                  patch('gargoyl.manual_restart.pwd.getpwuid',
                        return_value=SimpleNamespace(pw_dir=home)), \
@@ -302,6 +307,14 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(main(['monitor']), 2)
                 self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
                 monitor_main.assert_not_called()
+
+    def test_cli_monitor_rejects_missing_account_record_before_startup(self):
+        with patch('gargoyl.manual_restart.pwd.getpwuid', side_effect=KeyError), \
+             patch('gargoyl.monitor.main') as monitor_main, \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(['monitor']), 2)
+            self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
+            monitor_main.assert_not_called()
 
     def test_runtime_failure_closes_listener_and_staleness_ages_without_poll(self):
         self.monitor.tick()

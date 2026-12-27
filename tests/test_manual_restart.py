@@ -1,6 +1,7 @@
 import contextlib
 import copy
 import io
+import itertools
 import json
 import os
 import subprocess
@@ -8,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from gargoyl.cli import main
@@ -236,6 +238,74 @@ class ManualRestartTests(unittest.TestCase):
                 1,
             )
             preflight.assert_not_called()
+
+    def test_tools_report_unusable_account_home_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file_home = Path(directory) / "account-home-file"
+            file_home.write_text("not a directory")
+            restart = [
+                "restart",
+                "--input",
+                "/synthetic/daemon-state.json",
+                "--owner-uid",
+                str(os.getuid()),
+                "--provider-executable",
+                "/synthetic/provider",
+            ]
+            for home, action in itertools.product(
+                (file_home, Path(directory) / "missing"), (["reconcile"], restart)
+            ):
+                with (
+                    self.subTest(home=home.name, action=action[0]),
+                    patch(
+                        "gargoyl.manual_restart.pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(home)),
+                    ),
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    self.assertEqual(main(["tools", *action]), 1)
+                    self.assertEqual(
+                        err.getvalue(),
+                        "Operator action unavailable: the account home could not be used. "
+                        "Nothing was run.\n",
+                    )
+
+    def test_tools_inspect_reports_without_a_usable_account_home(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            file_home = root / "account-home-file"
+            file_home.write_text("not a directory")
+            source = root / "daemon-state.json"
+            source.write_text("{}")
+            source.chmod(0o600)
+            for home in (file_home, root / "missing"):
+                with (
+                    self.subTest(home=home.name),
+                    patch(
+                        "gargoyl.manual_restart.pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(home)),
+                    ),
+                    patch("gargoyl.collector_local_diagnostics.MacOSProcessVerifier"),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    code = main(
+                        [
+                            "tools",
+                            "inspect",
+                            "--input",
+                            str(source),
+                            "--owner-uid",
+                            str(os.getuid()),
+                            "--host",
+                            "00000000-0000-4000-8000-000000000001",
+                            "--provider-executable",
+                            "/synthetic/provider",
+                        ]
+                    )
+                    self.assertEqual(code, 1)
+                    self.assertEqual(err.getvalue(), "")
+                    self.assertIn("snapshot", json.loads(out.getvalue()))
 
     def test_clock_and_new_timestamp_cannot_retarget_confirmation(self):
         newer = copy.deepcopy(TARGET)
