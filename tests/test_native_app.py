@@ -78,7 +78,9 @@ class ReaderBudgetTests(unittest.TestCase):
         swift = swift_with_alternate_reader_budget()
         declaration_prefix = "let kFleetReaderRetryBudget = "
         declarations = [
-            line for line in swift.splitlines() if line.startswith(declaration_prefix)
+            line
+            for line in swift.splitlines()
+            if re.match(r"\s*let\s+kFleetReaderRetryBudget\b", line)
         ]
         self.assertEqual(
             declarations, [f"{declaration_prefix}{ALTERNATE_READER_BUDGET}"]
