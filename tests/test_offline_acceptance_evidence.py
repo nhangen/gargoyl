@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -19,14 +19,40 @@ _SPEC = importlib.util.spec_from_file_location("offline_acceptance_evidence", RU
 RUNNER_MODULE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(RUNNER_MODULE)
 SCENARIO_NAMES = ("missing_offline_host", "stale_snapshot", "clock_skew_reference", "coordinator_disagreement")
+CLOSE_STDERR = ("/bin/sh", "-c", 'exec "$@" 2>&-', "sh")
 
 
-def run_runner(out, script=None, env_extra=None):
+def run_runner(out, script=None, env_extra=None, *, cwd=ROOT, launcher=(), **streams):
     environment = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONWARNINGS": "ignore"}
     if env_extra:
         environment.update(env_extra)
-    return subprocess.run([sys.executable, str(script or RUNNER), "--out", str(out)],
-                          cwd=ROOT, capture_output=True, text=True, timeout=60, env=environment)
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **streams}
+    return subprocess.run([*launcher, sys.executable, str(script or RUNNER), "--out", str(out)],
+                          cwd=cwd, text=True, timeout=60, env=environment, **streams)
+
+
+def run_with_broken_stream(out, stream, script=None, **kwargs):
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "wb") as broken_pipe:
+        return run_runner(out, script=script, **kwargs, **{stream: broken_pipe})
+
+
+def runner_without_devnull(directory, runner=RUNNER):
+    script = directory / "unavailable_devnull.py"
+    script.write_text(f"""
+import os
+import runpy
+import sys
+
+def deny_devnull(event, args):
+    if event == "open" and args[0] == os.devnull:
+        raise PermissionError("discard device unavailable")
+
+sys.addaudithook(deny_devnull)
+runpy.run_path({str(runner)!r}, run_name="__main__")
+""", encoding="utf-8")
+    return script
 
 
 class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
@@ -137,6 +163,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             out = Path(tmp) / "out"
             result = run_runner(out, script=copy)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, "")
             self.assertIn("mismatch [stale_snapshot] observed_reading_becomes_stale_after_ttl", result.stderr)
             self.assertIn("expected 'observed', got 'stale'", result.stderr)
             evidence = json.loads((out / "offline_acceptance_evidence.json").read_text(encoding="utf-8"))
@@ -149,12 +176,91 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
                 self.assertIn(f"{RUNNER_MODULE.MARKER} (PASS)", unaffected_page)
                 self.assertNotIn(f"{RUNNER_MODULE.MARKER} (FAIL)", unaffected_page)
 
+            broken_out = Path(tmp) / "broken-stderr"
+            script = runner_without_devnull(Path(tmp), runner=copy)
+            result = run_with_broken_stream(broken_out, "stderr", script=script)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            for artifact in (out / RUNNER_MODULE.AGGREGATE, *out.glob("*.html")):
+                self.assertEqual((broken_out / artifact.name).read_bytes(), artifact.read_bytes())
+
+            missing_stderr_out = Path(tmp) / "missing-stderr"
+            result = run_runner(missing_stderr_out, script=copy, launcher=CLOSE_STDERR)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            for artifact in (out / RUNNER_MODULE.AGGREGATE, *out.glob("*.html")):
+                self.assertEqual((missing_stderr_out / artifact.name).read_bytes(), artifact.read_bytes())
+
     def test_output_requirement_is_enforced(self):
         result = subprocess.run([sys.executable, str(RUNNER)], cwd=ROOT,
                                 capture_output=True, text=True, timeout=60,
                                 env={**os.environ, "PYTHONPATH": str(ROOT)})
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
+
+    def test_empty_out_rejects_seeded_cwd_and_dot_publishes_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            unrelated = cwd / "keep.txt"
+            unrelated.write_text("keep this here", encoding="utf-8")
+
+            result = run_runner("", cwd=cwd)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("--out must not be empty", result.stderr)
+            self.assertEqual(list(cwd.iterdir()), [unrelated])
+            self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep this here")
+
+            result = run_runner("", cwd=cwd, launcher=CLOSE_STDERR)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(list(cwd.iterdir()), [unrelated])
+
+            result = run_runner(".", cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertIn(f"artifacts written under {cwd.resolve()}", result.stdout)
+            self.assertTrue(self.load(cwd)["all_matched"])
+            self.assertEqual(unrelated.read_text(encoding="utf-8"), "keep this here")
+
+    def test_broken_stdout_preserves_success_and_committed_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baseline = root / "baseline"
+            out = root / "broken-stdout"
+            self.assertEqual(run_runner(baseline).returncode, 0)
+            script = runner_without_devnull(root)
+            result = run_with_broken_stream(out, "stdout", script=script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            for artifact in (RUNNER_MODULE.AGGREGATE, *(f"{name}.html" for name in SCENARIO_NAMES)):
+                self.assertEqual((out / artifact).read_bytes(), (baseline / artifact).read_bytes())
+
+    def test_broken_stderr_preserves_argument_and_output_failure_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            seed = cwd / "keep.txt"
+            seed.write_bytes(b"keep this here")
+            for unbuffered in ("", "1"):
+                for out in ("", seed.name):
+                    with self.subTest(out=out, unbuffered=bool(unbuffered)):
+                        result = run_with_broken_stream(
+                            out, "stderr", cwd=cwd, env_extra={"PYTHONUNBUFFERED": unbuffered},
+                        )
+                        self.assertEqual(result.returncode, 2, result.stdout)
+                        self.assertEqual(result.stdout, "")
+                        self.assertEqual(list(cwd.iterdir()), [seed])
+                        self.assertEqual(seed.read_bytes(), b"keep this here")
+
+    def test_status_uses_supplied_path_when_resolution_fails(self):
+        for error in (OSError, RuntimeError):
+            with self.subTest(error=error.__name__), tempfile.TemporaryDirectory() as tmp:
+                out = Path(os.path.relpath(tmp)) / "out"
+                status = StringIO()
+                with patch.object(Path, "resolve", side_effect=error), redirect_stdout(status):
+                    self.assertEqual(RUNNER_MODULE.main(["--out", str(out)]), 0)
+                self.assertIn(f"artifacts written under {out}", status.getvalue())
+                self.assertTrue(self.load(out)["all_matched"])
 
     def test_renderer_heading_change_fails_closed_without_publishing_unmarked_html(self):
         source = RUNNER.read_text(encoding="utf-8")
@@ -173,6 +279,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             out = Path(tmp) / "out"
             result = run_runner(out, script=copy)
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, "")
             self.assertIn("Offline fixture artifacts unavailable:", result.stderr)
             self.assertIn("Invalid fixture heading", result.stderr)
             self.assertFalse((out / "offline_acceptance_evidence.json").exists())
@@ -254,6 +361,7 @@ class OfflineAcceptanceEvidenceRunnerTests(unittest.TestCase):
             self.assertEqual(run_runner(out).returncode, 0)
             result = run_runner(out, script=copy)
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, "")
             self.assertIn("Offline fixture artifacts unavailable:", result.stderr)
             self.assertNotIn("injected mid-run generation failure", result.stderr)
             self.assertNotIn("mismatch [", result.stderr)
@@ -402,37 +510,6 @@ runpy.run_path({str(RUNNER)!r}, run_name="__main__")
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertIn("Invalid fixture title", result.stderr)
             self.assertFalse(any(path.exists() for path in out.iterdir()))
-
-    def test_generation_error_code_distinct_from_label_mismatch(self):
-        # Issue #75: label mismatch exits 1, generation/output error exits 2 —
-        # distinct, unambiguous outcome codes for two different failure classes.
-        source = RUNNER.read_text(encoding="utf-8")
-        path_fix = "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))"
-        root_fix = f"sys.path.insert(0, {repr(str(ROOT))})"
-        with tempfile.TemporaryDirectory(prefix="gargoyl-codes-") as tmp:
-            # (a) A passing baseline run exits 0 and publishes the aggregate.
-            base_out = Path(tmp) / "base"
-            self.assertEqual(run_runner(base_out).returncode, 0)
-            self.assertTrue((base_out / "offline_acceptance_evidence.json").is_file())
-            # (b) A label mismatch (deviation from hand-computed labels) exits 1.
-            mismatch_source = source.replace(path_fix, root_fix).replace('"stale"', '"observed"')
-            mismatch_copy = Path(tmp) / "mismatch_runner.py"
-            mismatch_copy.write_text(mismatch_source, encoding="utf-8")
-            mismatch_out = Path(tmp) / "mismatch"
-            self.assertEqual(run_runner(mismatch_out, script=mismatch_copy).returncode, 1)
-            # (c) A generation error (injected mid-run crash) exits 2 and publishes no aggregate.
-            midrun_source = source.replace(path_fix, root_fix).replace(
-                "            snapshots, host, evaluated, dashboard, page, records = build()",
-                "            if name == 'stale_snapshot':\n"
-                "                raise RuntimeError('injected mid-run generation failure')\n"
-                "            snapshots, host, evaluated, dashboard, page, records = build()", 1)
-            midrun_copy = Path(tmp) / "midrun_runner.py"
-            midrun_copy.write_text(midrun_source, encoding="utf-8")
-            midrun_out = Path(tmp) / "midrun"
-            result = run_runner(midrun_out, script=midrun_copy)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("Offline fixture artifacts unavailable:", result.stderr)
-            self.assertFalse((midrun_out / "offline_acceptance_evidence.json").exists())
 
 
 if __name__ == "__main__":
