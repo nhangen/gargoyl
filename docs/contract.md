@@ -35,9 +35,12 @@ header/nonce/tag overhead, so their maximum is 65568 bytes.
 Consumers must validate complete snapshots before reading fields.
 `effective_state(field, now_utc_string)` derives a read-time state for a reported field:
 
-- **Missing evidence.** An absent host or omitted field has no observation row and
-  no reported state. The dashboard displays `unknown` with `No report` and flags
-  an expected host with no report as missing its collector heartbeat.
+- **Missing evidence.** An omitted field contributes no observation from that
+  snapshot. The dashboard can still show observations from other supplied
+  snapshots. Where a dashboard cell or row has no applicable observation, it
+  displays `unknown` with `No report` and has no reported state. A host with no
+  supplied snapshots appears only if it is in expected inventory, and the
+  dashboard flags its collector heartbeat as missing.
 - **Reported unknown.** An `unknown` report carries a null value and retains
   `unknown` after its TTL. A `blocked` report likewise carries a null value and
   retains `blocked` after its TTL.
