@@ -366,7 +366,7 @@ class MonitorTests(unittest.TestCase):
         restart.start.assert_called_once()
         self.assertEqual(restart.start.call_args.kwargs['confirmed_token'], 'fixture-target')
         self.assertEqual(poll.call_count, 2)
-        self.assertEqual(err.getvalue(), 'Local monitoring failed. Listener stopped.\n')
+        self.assertEqual(err.getvalue(), 'Local monitoring failed.\n')
 
     def test_invalid_source_configuration_exits_two_before_read_or_bind(self):
         # Finalize unrelated earlier tests before capturing exact CLI stderr.
@@ -460,6 +460,16 @@ class MonitorTests(unittest.TestCase):
             self.assertTrue(self.exchange(viewer).startswith(b'HTTP/1.0 200'))
             self.assertEqual(viewer.server_address[0], '127.0.0.1')
             self.assertEqual(viewer.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT), 0)
+
+    def test_cli_bind_failure_reports_monitor_failure_with_incumbent_still_reachable(self):
+        self.monitor.tick()
+        with MonitorViewer(self.monitor, [HOST], clock=lambda: NOW) as viewer:
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                code = main(['monitor', '--input', str(self.path), '--owner-uid', str(os.getuid()),
+                             '--host', HOST, '--port', str(viewer.server_port)])
+            self.assertEqual(code, 1)
+            self.assertEqual(err.getvalue(), 'Local monitoring failed.\n')
+            self.assertTrue(self.exchange(viewer).startswith(b'HTTP/1.0 200'))
 
     def test_configuration_and_restart_clear_memory(self):
         self.monitor.tick()

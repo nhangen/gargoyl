@@ -334,7 +334,7 @@ def main(args):
                   if tools.restart else 'Manual restart not enabled in the console.', flush=True)
         return run_monitor(monitor, port=args.port, stop=stop, ready=ready, tools=tools)
     except Exception:
-        print('Local monitoring failed. Listener stopped.', file=sys.stderr)
+        print('Local monitoring failed.', file=sys.stderr)
         return 1
     finally:
         for sig, handler in previous.items():
