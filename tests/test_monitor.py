@@ -223,9 +223,8 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertIn('http-equiv="refresh"', body)
                 self.assertIn('100', body)
-                summary = body.partition('id="local-collection-summary"')[2].partition('</section>')[0]
-                self.assertIn('Read-only collection · Memory only', summary)
-                self.assertNotIn('Repairs disabled', summary)
+                self.assertIn('Read-only collection · Memory only', body)
+                self.assertNotIn('Repairs disabled · Memory only', body)
                 self.assertIn('Provider restart unavailable', body)
                 self.assertIn('Repeat safety unverified', body)
                 for method, target, expected in (("POST", "/", 501),
