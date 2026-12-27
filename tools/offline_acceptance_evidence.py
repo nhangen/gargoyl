@@ -7,8 +7,9 @@ entry paths at a fixed reference time, and asserts hand-computed effective label
 statically marked OFFLINE FIXTURE SOFTWARE EVIDENCE; no health inference, provider
 action, network use or real fleet status is produced or implied. Each run invalidates
 the previous publication before generation and publishes its JSON and HTML together.
-Exit 0 for matching labels, 1 for label mismatches, or 2 for CLI, generation or
-output errors.
+Exit 0 for matching labels, 1 for label mismatches, or 2 for argument,
+generation or artifact publication errors. Status reporting after a bundle
+is published is best effort.
 """
 
 import argparse
@@ -306,10 +307,24 @@ def _build_and_publish(out, names, staging):
     return scenarios, all_matched
 
 
+def report_published_result(message, stream):
+    try:
+        print(message, file=stream, flush=True)
+    except OSError:
+        if __name__ == "__main__":
+            # A second flush at interpreter shutdown can replace the exit code with 120.
+            with open(os.devnull, "wb") as discard:
+                os.dup2(discard.fileno(), stream.fileno())
+    except UnicodeError:
+        pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, help="directory for offline fixture artifacts")
     args = parser.parse_args(argv)
+    if args.out == "":
+        parser.error("--out must not be empty")
     out = Path(args.out)
     # Issue #75: distinguish generation/output errors (exit 2) from label
     # mismatches (exit 1) so the outcome is unambiguous.
@@ -336,15 +351,22 @@ def main(argv=None):
     except Exception:
         print("Offline fixture artifacts unavailable: generation or publication failed.", file=sys.stderr)
         return 2
-    directory = out.resolve()
     if all_matched:
-        print(f"{MARKER} scenarios match hand-computed labels; artifacts written under {directory}")
+        try:
+            directory = out.resolve()
+        except (OSError, RuntimeError):
+            directory = out
+        report_published_result(
+            f"{MARKER} scenarios match hand-computed labels; artifacts written under {directory}", sys.stdout,
+        )
         return 0
     for scenario in scenarios.values():
         for record in scenario["checks"]:
             if not record["matched"]:
-                print(f"mismatch [{scenario['scenario']}] {record['label']}: "
-                      f"expected {record['expected']!r}, got {record['actual']!r}", file=sys.stderr)
+                report_published_result(
+                    f"mismatch [{scenario['scenario']}] {record['label']}: "
+                    f"expected {record['expected']!r}, got {record['actual']!r}", sys.stderr,
+                )
     return 1
 
 
