@@ -303,6 +303,19 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
                 monitor_main.assert_not_called()
 
+    def test_cli_monitor_reports_missing_operator_account_before_startup(self):
+        executable = self.directory / 'provider'
+        executable.touch(mode=0o700)
+        with patch('gargoyl.darkbloom_cli.pwd.getpwuid', side_effect=KeyError) as lookup, \
+             patch('gargoyl.monitor.run_monitor') as start, \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(['monitor', '--input', str(self.path),
+                                   '--provider-executable', str(executable),
+                                   '--operator-tools', '--enable-restart']), 2)
+        self.assertEqual(err.getvalue(), 'CLI input or configuration unavailable or invalid.\n')
+        lookup.assert_called_once_with(os.getuid())
+        start.assert_not_called()
+
     def test_runtime_failure_closes_listener_and_staleness_ages_without_poll(self):
         self.monitor.tick()
         page = self.monitor.render_page('2026-10-30T12:02:00Z')
