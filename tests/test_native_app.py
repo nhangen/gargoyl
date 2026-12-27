@@ -76,10 +76,21 @@ class ReaderBudgetTests(unittest.TestCase):
 
     def test_embedded_swift_uses_the_alternate_reader_budget(self):
         swift = swift_with_alternate_reader_budget()
-        self.assertIn(
-            f"\nlet kFleetReaderRetryBudget = {ALTERNATE_READER_BUDGET}\n", swift
+        declaration_prefix = "let kFleetReaderRetryBudget = "
+        declaration_pattern = re.compile(
+            r"\s*(?:(?:private|fileprivate|internal|package|public)\s+)?"
+            r"let\s+kFleetReaderRetryBudget\b"
         )
-        self.assertIn(r"attempt \(attempt)/\(kFleetReaderRetryBudget)", swift)
+        declarations = [
+            line for line in swift.splitlines() if declaration_pattern.match(line)
+        ]
+        self.assertEqual(
+            declarations, [f"{declaration_prefix}{ALTERNATE_READER_BUDGET}"]
+        )
+        status_marker = r"attempt \(attempt)/\(kFleetReaderRetryBudget)"
+        self.assertTrue(
+            status_marker in swift, f"Swift retry status is missing {status_marker!r}"
+        )
 
 
 @unittest.skipUnless(
