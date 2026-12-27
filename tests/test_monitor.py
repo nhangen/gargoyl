@@ -485,6 +485,15 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(err.getvalue(), 'Local monitoring failed: the port is already in use.\n')
             self.assertTrue(self.exchange(viewer).startswith(b'HTTP/1.0 200'))
 
+    def test_cli_bind_failure_other_than_occupied_port_keeps_the_general_message(self):
+        denied = PermissionError(errno.EACCES, 'fixture bind failure')
+        with patch.object(MonitorViewer, 'server_bind', side_effect=denied), \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            code = main(['monitor', '--input', str(self.path), '--owner-uid', str(os.getuid()),
+                         '--host', HOST, '--port', '0'])
+        self.assertEqual(code, 1)
+        self.assertEqual(err.getvalue(), 'Local monitoring failed.\n')
+
     def test_configuration_and_restart_clear_memory(self):
         self.monitor.tick()
         restarted = LocalMonitor(str(self.path), os.getuid(), HOST)
