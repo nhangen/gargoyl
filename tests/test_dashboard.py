@@ -112,6 +112,7 @@ class DashboardTests(unittest.TestCase):
         reports = [
             snapshot(value=None, state='unknown', ttl=60),
             snapshot(source='coordinator', ttl=60),
+            snapshot('heartbeat_age_seconds', 0, 'collector', at='2026-01-01T00:00:30Z'),
         ]
         expires_at = '2026-01-01T00:01:00Z'
         expired_at = '2026-01-01T00:01:00.000001Z'
