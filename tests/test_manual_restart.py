@@ -254,6 +254,42 @@ class ManualRestartTests(unittest.TestCase):
                     self.assertEqual(main(["tools", "reconcile"]), 1)
                     self.assertIn("Operator action unavailable", err.getvalue())
 
+    def test_tools_inspect_reports_without_a_usable_account_home(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            file_home = root / "account-home-file"
+            file_home.write_text("not a directory")
+            source = root / "daemon-state.json"
+            source.write_text("{}")
+            source.chmod(0o600)
+            for home in (file_home, root / "missing"):
+                with (
+                    self.subTest(home=home.name),
+                    patch(
+                        "gargoyl.manual_restart.pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_dir=str(home)),
+                    ),
+                    patch("gargoyl.collector_local_diagnostics.MacOSProcessVerifier"),
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                    contextlib.redirect_stderr(io.StringIO()) as err,
+                ):
+                    main(
+                        [
+                            "tools",
+                            "inspect",
+                            "--input",
+                            str(source),
+                            "--owner-uid",
+                            str(os.getuid()),
+                            "--host",
+                            "00000000-0000-4000-8000-000000000001",
+                            "--provider-executable",
+                            "/synthetic/provider",
+                        ]
+                    )
+                    self.assertEqual(err.getvalue(), "")
+                    self.assertIn("snapshot", json.loads(out.getvalue()))
+
     def test_clock_and_new_timestamp_cannot_retarget_confirmation(self):
         newer = copy.deepcopy(TARGET)
         newer["observed_at"] = "2026-10-31T12:00:01Z"

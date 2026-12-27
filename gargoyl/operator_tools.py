@@ -54,7 +54,6 @@ def main(argv):
         print("Invalid operator configuration.", file=sys.stderr)
         return 2
     try:
-        directory = str(owner_home() / ".gargoyl-manual-restart")
         if args.action == "inspect":
             d = LocalDiagnostics(
                 executable=args.provider_executable,
@@ -91,6 +90,7 @@ def main(argv):
                 )
             )
             return 0 if not item.result.errors else 1
+        directory = str(owner_home() / ".gargoyl-manual-restart")
         if args.action == "reconcile" and args.record:
             from gargoyl.manual_restart import reconcile_operation
 
