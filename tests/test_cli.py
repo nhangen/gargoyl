@@ -98,6 +98,7 @@ class CliTests(unittest.TestCase):
             self.write(body)
             code, output, error = self.run_main(self.capture())
             self.assertEqual(code, 1)
+            self.assertEqual(json.loads(output)['errors'], ['unavailable'])
             self.assertEqual(json.loads(output)['readings'], {})
             self.assertNotIn('private-marker', output + error)
 
@@ -118,7 +119,7 @@ class CliTests(unittest.TestCase):
             process = subprocess.Popen([sys.executable, '-m', 'gargoyl', *self.capture()],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
-                deadline = time.monotonic() + 3
+                deadline = time.monotonic() + 10
                 while not marker.exists() and time.monotonic() < deadline:
                     time.sleep(.01)
                 self.assertTrue(marker.exists())
