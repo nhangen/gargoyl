@@ -9,7 +9,7 @@ from unittest.mock import patch
 import test_repair_host_adapter as host_fixtures
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from test_collector_adapters import DOCTOR_TEXT
-from test_repair_host_adapter import HOST, NOW, OTHER
+from test_repair_host_adapter import HOST, NOW, OTHER, assert_one_clean_acquisition
 
 from gargoyl.collector_acquisition import AcquisitionResult
 from gargoyl.collector_adapters import AdapterResult
@@ -141,7 +141,9 @@ class DiagnosticsCaptureTests(unittest.TestCase):
 
     def test_late_write_retains_failed_evidence_with_unknown_outcome(self):
         self.adapter._clock = iter((0., 0., 0., 7.)).__next__
-        self.assertEqual(self.execute().reason, "deadline_exceeded")
+        with assert_one_clean_acquisition(self, self.acquire):
+            result = self.execute()
+        self.assertEqual(result.reason, "deadline_exceeded")
         self.assertEqual(self.store.snapshots(now=NOW)[0]["fields"]["doctor_state"]["value"], "failed")
 
     def test_authenticated_runtime_durable_receipt_restart_and_no_repeat(self):
@@ -161,7 +163,8 @@ class DiagnosticsCaptureTests(unittest.TestCase):
         runtime, audit = self.runtime()
         audit._db.execute("CREATE TRIGGER fail_terminal BEFORE UPDATE ON records "
                           "BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
-        receipt = runtime.execute(self.plan, self.confirmation, stop_event=self.event).as_dict()
+        with assert_one_clean_acquisition(self, self.acquire):
+            receipt = runtime.execute(self.plan, self.confirmation, stop_event=self.event).as_dict()
         self.assertEqual((receipt["outcome"], receipt["reason"]), ("outcome_unknown", "audit_unavailable"))
         self.assertEqual(audit.lookup(CLICK).as_dict()["state"], "started")
         self.assertEqual(len(self.store.snapshots(now=NOW)), 1)

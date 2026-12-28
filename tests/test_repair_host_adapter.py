@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,6 +25,20 @@ from gargoyl.telemetry import PolicyError
 HOST = "00000000-0000-4000-8000-000000000001"
 OTHER = "00000000-0000-4000-8000-000000000002"
 NOW = "2026-01-01T00:00:00Z"
+
+
+@contextmanager
+def assert_one_clean_acquisition(test, acquirer):
+    """An acquirer timeout can report the same result as the failure under test."""
+    acquire, acquired = acquirer.acquire, []
+
+    def record(*args, **kwargs):
+        acquired.append(acquire(*args, **kwargs))
+        return acquired[-1]
+
+    with patch.object(acquirer, "acquire", side_effect=record):
+        yield
+    test.assertEqual([item.result.errors for item in acquired], [()])
 
 
 class StatusRefreshTests(unittest.TestCase):
@@ -61,8 +76,8 @@ class StatusRefreshTests(unittest.TestCase):
         return (self.path / "ready").exists()
 
     def expiring_acquirer(self):
-        # Time out as soon as the producer has written its output, however long
-        # it took to start.
+        # Time out as soon as the producer reports it is ready, however long it
+        # took to start.
         return self.acquirer(monotonic_clock=lambda: 10 if self.producer_ready() else 0)
 
     def write_producer(self, body):
@@ -128,8 +143,11 @@ class StatusRefreshTests(unittest.TestCase):
                 launch.assert_not_called()
 
     def test_child_held_pipe_timeout_never_publishes(self):
-        self.write_producer("import os\nif os.fork() == 0: time.sleep(10)\n"
-                            "else: print('Status: ● Running', flush=True); open('ready', 'w').close()\n")
+        # Ready only after the leader has exited, with time for a wrong early success.
+        self.write_producer("import os\nleader = os.getpid()\nif os.fork() == 0:\n"
+                            "    while os.getppid() == leader: time.sleep(.01)\n"
+                            "    time.sleep(.2); open('ready', 'w').close(); time.sleep(10)\n"
+                            "else: print('Status: ● Running', flush=True)\n")
         self.adapter._acquirer = self.expiring_acquirer()
         with patch.object(self.store, "accept") as accept:
             result = self.execute()
@@ -186,22 +204,17 @@ class StatusRefreshTests(unittest.TestCase):
 
     def test_deadline_before_publication(self):
         self.adapter._clock = iter((0., 0., 6.)).__next__
-        acquire, acquired = self.acquire.acquire, []
-
-        def record(*args, **kwargs):
-            acquired.append(acquire(*args, **kwargs))
-            return acquired[-1]
-
-        with patch.object(self.acquire, "acquire", side_effect=record), patch.object(self.store, "accept") as accept:
-            result = self.execute()
-            # An acquirer timeout reports the same reason as the publication deadline.
-            self.assertEqual([item.result.errors for item in acquired], [()])
+        with patch.object(self.store, "accept") as accept:
+            with assert_one_clean_acquisition(self, self.acquire):
+                result = self.execute()
             self.assertEqual(result.reason, "deadline_exceeded")
             accept.assert_not_called()
 
     def test_late_durable_acceptance_is_unknown_without_rollback(self):
         self.adapter._clock = iter((0., 0., 0., 7.)).__next__
-        self.assertEqual(self.execute().reason, "deadline_exceeded")
+        with assert_one_clean_acquisition(self, self.acquire):
+            result = self.execute()
+        self.assertEqual(result.reason, "deadline_exceeded")
         self.assertEqual(len(self.store.snapshots(now=NOW)), 1)
 
     def test_cancel_during_durable_acceptance_does_not_rollback(self):

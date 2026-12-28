@@ -12,6 +12,7 @@ from unittest.mock import patch
 import test_repair_catalog as fixtures
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from test_repair_catalog import ACTOR, CLICK, END, HOST, NOW
+from test_repair_host_adapter import assert_one_clean_acquisition
 from test_telemetry import snapshot
 
 from gargoyl.collector_acquisition import BoundedAcquirer
@@ -109,7 +110,8 @@ class OperatorReportTests(unittest.TestCase):
 
     def test_finalize_failure_preserves_evidence_and_consumed_claim_after_restart(self):
         with patch.object(self.audit, 'finalize', side_effect=RuntimeError('private-marker')):
-            result = self.execute()
+            with assert_one_clean_acquisition(self, self.acquire):
+                result = self.execute()
         self.assertEqual(result['outcome'], 'outcome_unknown')
         self.store.close()
         self.audit.close()
