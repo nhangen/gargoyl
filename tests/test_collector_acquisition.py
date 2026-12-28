@@ -16,6 +16,9 @@ from gargoyl.telemetry import PolicyError
 STATUS = "darkbloom_status_text_v1"
 DOCTOR = "darkbloom_doctor_text_v1"
 NOW = "2026-01-01T00:00:00Z"
+# Too short for any producer expected to finish: a loaded host can take longer
+# than this just to start Python.
+SHORT_BUDGET = {"total_timeout_seconds": .8, "cleanup_grace_seconds": .3}
 
 FIXTURE = '''import os, signal, sys, time
 mode = os.environ.get("MODE", "good")
@@ -84,7 +87,7 @@ class AcquisitionTests(unittest.TestCase):
     def acquirer(self, mode="good", **overrides):
         options = dict(environment={"MODE": mode}, cwd=str(self.root),
                        wall_clock=lambda: NOW, monotonic_clock=time.monotonic,
-                       total_timeout_seconds=.8, cleanup_grace_seconds=.3)
+                       total_timeout_seconds=5, cleanup_grace_seconds=1)
         options.update(overrides)
         return BoundedAcquirer(str(self.executable), **options)
 
@@ -106,9 +109,11 @@ class AcquisitionTests(unittest.TestCase):
             result = self.acquirer("args").acquire(STATUS, stop_event=self.stop)
         self.assertTrue(result.cleanup_complete)
         self.assertEqual(result.observed_at, NOW)
+        self.assertEqual(result.result.errors, ())
         self.assertEqual(result.result.readings["daemon_state"]["timestamp"], NOW)
         self.assertNotIn("synthetic-secret", repr(result))
         doctor = self.acquirer().acquire(DOCTOR, stop_event=self.stop)
+        self.assertEqual(doctor.result.errors, ())
         self.assertEqual(doctor.result.readings["doctor_state"]["value"], "passed")
         self.assertTrue(doctor.cleanup_complete)
 
@@ -121,7 +126,7 @@ class AcquisitionTests(unittest.TestCase):
                 result = self.acquirer(mode).acquire(STATUS, stop_event=self.stop)
                 self.assert_failure(result, code)
                 self.assertTrue(result.cleanup_complete)
-        self.assertFalse(self.acquirer("stderr").acquire(STATUS, stop_event=self.stop).result.errors)
+        self.assertEqual(self.acquirer("stderr").acquire(STATUS, stop_event=self.stop).result.errors, ())
 
     def test_combined_budget_boundary_and_environment_copy(self):
         environment = {"MODE": "exact", "CAP": "256"}
@@ -135,14 +140,14 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_silent_hang_is_killed_reaped_within_total_budget(self):
         start = time.monotonic()
-        result = self.acquirer("hang").acquire(STATUS, stop_event=self.stop)
+        result = self.acquirer("hang", **SHORT_BUDGET).acquire(STATUS, stop_event=self.stop)
         self.assert_failure(result, "timeout")
         self.assertTrue(result.cleanup_complete)
         self.assertLess(time.monotonic() - start, 1.5)
 
     def test_child_held_pipes_are_terminated_with_group(self):
         start = time.monotonic()
-        result = self.acquirer("child").acquire(STATUS, stop_event=self.stop)
+        result = self.acquirer("child", **SHORT_BUDGET).acquire(STATUS, stop_event=self.stop)
         self.assert_failure(result, "timeout")
         self.assertTrue(result.cleanup_complete)
         self.assertLess(time.monotonic() - start, 1.5)
@@ -182,7 +187,7 @@ class AcquisitionTests(unittest.TestCase):
         with patch("gargoyl.collector_acquisition.subprocess.Popen") as launch:
             for options in cases:
                 with self.assertRaises(PolicyError):
-                    self.acquirer(**options)
+                    self.acquirer(**{**SHORT_BUDGET, **options})
             with self.assertRaises(PolicyError):
                 self.acquirer().acquire("arbitrary-command", stop_event=self.stop)
             launch.assert_not_called()
@@ -225,4 +230,5 @@ class AcquisitionTests(unittest.TestCase):
         result = self.acquirer(wall_clock=lambda: next(times)).acquire(STATUS, stop_event=self.stop)
         self.assertEqual(result.observed_at, NOW)
         self.assertEqual(result.completed_at, "2026-01-01T00:00:03Z")
+        self.assertEqual(result.result.errors, ())
         self.assertEqual(result.result.readings["daemon_state"]["timestamp"], NOW)

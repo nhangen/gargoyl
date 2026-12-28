@@ -58,7 +58,7 @@ class OperatorReportTests(unittest.TestCase):
         producer.chmod(0o700)
         self.acquire = BoundedAcquirer(str(producer), environment={}, cwd=str(self.path),
             wall_clock=lambda: self.now, monotonic_clock=time.monotonic,
-            total_timeout_seconds=1, cleanup_grace_seconds=.4)
+            total_timeout_seconds=2, cleanup_grace_seconds=.4)
 
     def open_stores(self):
         self.store = EvidenceStore(self.path / 'evidence', self.ciphers, RetentionPolicy(), NOW)

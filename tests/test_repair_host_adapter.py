@@ -36,7 +36,7 @@ class StatusRefreshTests(unittest.TestCase):
         self.wall = lambda: NOW
         self.acquire = BoundedAcquirer(str(self.producer), environment={}, cwd=str(self.path),
                                        wall_clock=self.wall, monotonic_clock=time.monotonic,
-                                       total_timeout_seconds=1, cleanup_grace_seconds=.4)
+                                       total_timeout_seconds=2, cleanup_grace_seconds=.4)
         self.ciphers = {HOST: SpoolCipher(CollectionIdentity(HOST), os.urandom(32))}
         self.store = EvidenceStore(self.path / "evidence", self.ciphers, RetentionPolicy(), NOW)
         self.addCleanup(self.store.close)

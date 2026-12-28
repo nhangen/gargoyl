@@ -129,8 +129,8 @@ print("Status: ● Running — serving synthetic-private-label")
             cwd=str(self.root),
             wall_clock=wall_clock,
             monotonic_clock=time.monotonic,
-            total_timeout_seconds=0.8,
-            cleanup_grace_seconds=0.3,
+            total_timeout_seconds=5,
+            cleanup_grace_seconds=1,
         )
 
     def run_composed(
