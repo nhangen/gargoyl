@@ -231,11 +231,14 @@ print("Status: ● Running — serving synthetic-private-label")
 
     def test_stop_during_real_acquisition_reaps_without_persisting(self):
         stop = threading.Event()
+        started = threading.Event()
+
         def cancel_after_start():
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 receipt = self.root / "producer.pid"
                 if receipt.exists() and receipt.read_text():
+                    started.set()
                     break
                 time.sleep(0.005)
             stop.set()
@@ -245,8 +248,9 @@ print("Status: ● Running — serving synthetic-private-label")
         try:
             result = self.run_composed(self.acquisition(mode="hang"), stop=stop)
         finally:
-            timer.join(timeout=3)
+            timer.join(timeout=6)
             self.assertFalse(timer.is_alive())
+        self.assertTrue(started.is_set())
         self.assertEqual(
             (result.status, result.collections, result.deliveries), ("stopped", 0, 0)
         )

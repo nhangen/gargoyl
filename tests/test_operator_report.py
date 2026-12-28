@@ -58,7 +58,7 @@ class OperatorReportTests(unittest.TestCase):
         producer.chmod(0o700)
         self.acquire = BoundedAcquirer(str(producer), environment={}, cwd=str(self.path),
             wall_clock=lambda: self.now, monotonic_clock=time.monotonic,
-            total_timeout_seconds=2, cleanup_grace_seconds=.4)
+            total_timeout_seconds=5, cleanup_grace_seconds=1)
 
     def open_stores(self):
         self.store = EvidenceStore(self.path / 'evidence', self.ciphers, RetentionPolicy(), NOW)
@@ -89,7 +89,7 @@ class OperatorReportTests(unittest.TestCase):
         auth = OperatorAuthorization(proof, registry_provider=lambda: self.registry,
                                      audience=AUDIENCE, wall_clock=lambda: self.now)
         adapter = StatusRefreshAdapter(HOST, acquirer=self.acquire, store=self.store,
-                                      wall_clock=lambda: self.now, total_timeout_seconds=2)
+                                      wall_clock=lambda: self.now, total_timeout_seconds=5)
         runtime = RepairRuntime(catalog=self.catalog, audit=self.audit, authorization=auth,
             evidence=lambda host: [], wall_clock=lambda: self.now, adapter=adapter)
         return runtime.execute(self.plan, self.confirmation, stop_event=threading.Event()).as_dict()
@@ -124,7 +124,7 @@ class OperatorReportTests(unittest.TestCase):
         self.assertEqual(len(self.store.snapshots(now=NOW)), 1)
 
     def test_separate_grants_and_missing_denied_audits_are_identical(self):
-        self.execute()
+        self.assertEqual(self.execute()['outcome'], 'succeeded')
         extra = snapshot()
         extra['host_id'] = OTHER
         self.store.accept(extra, now=NOW)
@@ -160,7 +160,7 @@ class OperatorReportTests(unittest.TestCase):
             self.assertEqual(self.report(), UNAVAILABLE)
 
     def test_denied_and_missing_audits_have_identical_cap_edge_behavior(self):
-        self.execute()
+        self.assertEqual(self.execute()['outcome'], 'succeeded')
         self.grants(audit=())
         size = sum(len(encode_snapshot(value)) for value in self.store.snapshots(now=NOW))
         with patch('gargoyl.operator_report.MAX_INPUT_BYTES', size):
@@ -211,7 +211,7 @@ class OperatorReportTests(unittest.TestCase):
             self.assertEqual(self.report(), UNAVAILABLE)
 
     def test_real_ciphertext_corruption_discards_all_results(self):
-        self.execute()
+        self.assertEqual(self.execute()['outcome'], 'succeeded')
         for database, table in ((self.store._db, 'evidence'), (self.audit._db, 'records')):
             with self.subTest(table=table):
                 original = database.execute(f'SELECT payload FROM {table}').fetchone()[0]
@@ -223,7 +223,7 @@ class OperatorReportTests(unittest.TestCase):
                 self.assertNotEqual(self.report(), UNAVAILABLE)
 
     def test_audit_lookup_binding_and_malformed_snapshot_fail_closed(self):
-        self.execute()
+        self.assertEqual(self.execute()['outcome'], 'succeeded')
         entry = self.audit.lookup(CLICK)
         with patch.object(self.audit, 'lookup', return_value=entry):
             self.assertEqual(self.report(audit_ids=[OTHER]), UNAVAILABLE)

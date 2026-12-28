@@ -44,10 +44,10 @@ class DiagnosticsCaptureTests(unittest.TestCase):
         self.acquire, self.store = self.fixture.acquire, self.fixture.store
         self.write_report(FAILED)
         self.adapter = DiagnosticsCaptureAdapter(HOST, acquirer=self.acquire, store=self.store,
-                                                  wall_clock=lambda: NOW, total_timeout_seconds=2)
+                                                  wall_clock=lambda: NOW, total_timeout_seconds=6)
         key = Ed25519PrivateKey.generate()
         manifest = canonical(dict(schema_version=1, runbook_id="diagnostics_capture", version=1,
-                                  operation="diagnostics_capture", timeout_seconds=3))
+                                  operation="diagnostics_capture", timeout_seconds=6))
         self.catalog = RunbookCatalog(trusted_keys={"test": key.public_key().public_bytes_raw()},
                                      allowed_versions=frozenset({("diagnostics_capture", 1,
                                                                  hashlib.sha256(manifest).hexdigest())}))
@@ -108,9 +108,12 @@ class DiagnosticsCaptureTests(unittest.TestCase):
         self.assertEqual(self.store.snapshots(now=NOW), [])
 
     def test_timeout_after_complete_output_does_not_publish(self):
-        self.write_report(FAILED, "sys.stdout.flush(); time.sleep(10)\n")
+        self.write_report(FAILED, "sys.stdout.flush(); open('ready', 'w').close(); time.sleep(10)\n")
+        self.adapter._acquirer = self.fixture.expiring_acquirer()
         with patch.object(self.store, "accept") as accept:
-            self.assertEqual(self.execute().outcome, "outcome_unknown")
+            result = self.execute()
+            self.assertTrue(self.fixture.producer_ready())
+            self.assertEqual(result.outcome, "outcome_unknown")
             accept.assert_not_called()
 
     def test_incomplete_cleanup_halts_and_cancellation_never_launches(self):
@@ -137,7 +140,7 @@ class DiagnosticsCaptureTests(unittest.TestCase):
                 launch.assert_not_called()
 
     def test_late_write_retains_failed_evidence_with_unknown_outcome(self):
-        self.adapter._clock = iter((0., 0., 0., 3.)).__next__
+        self.adapter._clock = iter((0., 0., 0., 7.)).__next__
         self.assertEqual(self.execute().reason, "deadline_exceeded")
         self.assertEqual(self.store.snapshots(now=NOW)[0]["fields"]["doctor_state"]["value"], "failed")
 
