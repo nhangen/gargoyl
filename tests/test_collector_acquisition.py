@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_collector_adapters import DOCTOR_TEXT
@@ -25,17 +26,18 @@ if mode == "args":
     assert sys.stdin.read() == ""
 if mode == "hang":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    open("ready", "w").close()
     while True: time.sleep(.01)
 if mode == "child":
     pid = os.fork()
     if pid == 0:
-        while True: time.sleep(.01)
+        time.sleep(30)
+        os._exit(0)
     def stop(sig, frame):
-        try: os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError: pass
-        os.waitpid(pid, 0)
+        os.waitpid(pid, 0)  # Only a group-wide signal can end the child.
         sys.exit(0)
     signal.signal(signal.SIGTERM, stop)
+    open("ready", "w").close()
     while True: time.sleep(.01)
 if mode == "stdout_flood":
     while True: os.write(1, b"synthetic-secret" * 4096)
@@ -84,9 +86,17 @@ class AcquisitionTests(unittest.TestCase):
     def acquirer(self, mode="good", **overrides):
         options = dict(environment={"MODE": mode}, cwd=str(self.root),
                        wall_clock=lambda: NOW, monotonic_clock=time.monotonic,
-                       total_timeout_seconds=.8, cleanup_grace_seconds=.3)
+                       total_timeout_seconds=5, cleanup_grace_seconds=1)
         options.update(overrides)
         return BoundedAcquirer(str(self.executable), **options)
+
+    def producer_ready(self):
+        return (self.root / "ready").exists()
+
+    def expire_when_ready(self):
+        # A fixed short budget can expire before a slow producer has set up the
+        # state under test, which would pass without exercising it.
+        return 10 if self.producer_ready() else 0
 
     def assert_failure(self, result, code):
         self.assertEqual(result.result.readings, {})
@@ -106,9 +116,11 @@ class AcquisitionTests(unittest.TestCase):
             result = self.acquirer("args").acquire(STATUS, stop_event=self.stop)
         self.assertTrue(result.cleanup_complete)
         self.assertEqual(result.observed_at, NOW)
+        self.assertEqual(result.result.errors, ())
         self.assertEqual(result.result.readings["daemon_state"]["timestamp"], NOW)
         self.assertNotIn("synthetic-secret", repr(result))
         doctor = self.acquirer().acquire(DOCTOR, stop_event=self.stop)
+        self.assertEqual(doctor.result.errors, ())
         self.assertEqual(doctor.result.readings["doctor_state"]["value"], "passed")
         self.assertTrue(doctor.cleanup_complete)
 
@@ -121,7 +133,7 @@ class AcquisitionTests(unittest.TestCase):
                 result = self.acquirer(mode).acquire(STATUS, stop_event=self.stop)
                 self.assert_failure(result, code)
                 self.assertTrue(result.cleanup_complete)
-        self.assertFalse(self.acquirer("stderr").acquire(STATUS, stop_event=self.stop).result.errors)
+        self.assertEqual(self.acquirer("stderr").acquire(STATUS, stop_event=self.stop).result.errors, ())
 
     def test_combined_budget_boundary_and_environment_copy(self):
         environment = {"MODE": "exact", "CAP": "256"}
@@ -135,17 +147,19 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_silent_hang_is_killed_reaped_within_total_budget(self):
         start = time.monotonic()
-        result = self.acquirer("hang").acquire(STATUS, stop_event=self.stop)
+        result = self.acquirer("hang", monotonic_clock=self.expire_when_ready).acquire(STATUS, stop_event=self.stop)
+        self.assertTrue(self.producer_ready())
         self.assert_failure(result, "timeout")
         self.assertTrue(result.cleanup_complete)
-        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertLess(time.monotonic() - start, 5.5)
 
     def test_child_held_pipes_are_terminated_with_group(self):
         start = time.monotonic()
-        result = self.acquirer("child").acquire(STATUS, stop_event=self.stop)
+        result = self.acquirer("child", monotonic_clock=self.expire_when_ready).acquire(STATUS, stop_event=self.stop)
+        self.assertTrue(self.producer_ready())
         self.assert_failure(result, "timeout")
         self.assertTrue(result.cleanup_complete)
-        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertLess(time.monotonic() - start, 5.5)
 
     def test_missing_and_permission_launch_failures(self):
         self.executable.unlink()
@@ -158,16 +172,11 @@ class AcquisitionTests(unittest.TestCase):
         with patch("gargoyl.collector_acquisition.subprocess.Popen") as launch:
             self.assert_failure(self.acquirer().acquire(STATUS, stop_event=self.stop), "unavailable")
             launch.assert_not_called()
-        self.stop.clear()
-        timer = threading.Timer(.1, self.stop.set)
-        timer.start()
-        try:
-            result = self.acquirer("hang").acquire(STATUS, stop_event=self.stop)
-            self.assert_failure(result, "unavailable")
-            self.assertTrue(result.cleanup_complete)
-        finally:
-            timer.cancel()
-            timer.join()
+        result = self.acquirer("hang").acquire(
+            STATUS, stop_event=SimpleNamespace(is_set=self.producer_ready))
+        self.assertTrue(self.producer_ready())
+        self.assert_failure(result, "unavailable")
+        self.assertTrue(result.cleanup_complete)
 
     def test_config_validation_never_launches(self):
         cases = ({"total_timeout_seconds": 10**1000},
@@ -179,10 +188,12 @@ class AcquisitionTests(unittest.TestCase):
                  {"max_output_bytes": 65537}, {"environment": {"BAD=KEY": "secret"}},
                  {"environment": {"KEY": "x" * 65537}}, {"cwd": "relative"},
                  {"wall_clock": None}, {"monotonic_clock": None})
+        # Some cases are invalid only against a total below one second.
+        short = {"total_timeout_seconds": .8, "cleanup_grace_seconds": .3}
         with patch("gargoyl.collector_acquisition.subprocess.Popen") as launch:
             for options in cases:
                 with self.assertRaises(PolicyError):
-                    self.acquirer(**options)
+                    self.acquirer(**{**short, **options})
             with self.assertRaises(PolicyError):
                 self.acquirer().acquire("arbitrary-command", stop_event=self.stop)
             launch.assert_not_called()
@@ -225,4 +236,5 @@ class AcquisitionTests(unittest.TestCase):
         result = self.acquirer(wall_clock=lambda: next(times)).acquire(STATUS, stop_event=self.stop)
         self.assertEqual(result.observed_at, NOW)
         self.assertEqual(result.completed_at, "2026-01-01T00:00:03Z")
+        self.assertEqual(result.result.errors, ())
         self.assertEqual(result.result.readings["daemon_state"]["timestamp"], NOW)

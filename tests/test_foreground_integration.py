@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ingestion_test_support import test_pki
 
@@ -129,8 +130,8 @@ print("Status: ● Running — serving synthetic-private-label")
             cwd=str(self.root),
             wall_clock=wall_clock,
             monotonic_clock=time.monotonic,
-            total_timeout_seconds=0.8,
-            cleanup_grace_seconds=0.3,
+            total_timeout_seconds=5,
+            cleanup_grace_seconds=1,
         )
 
     def run_composed(
@@ -142,18 +143,29 @@ print("Status: ● Running — serving synthetic-private-label")
         stop=None,
         wall_clock=lambda: NOW,
         monotonic_clock=time.monotonic,
+        errors=((),),
     ):
-        return run_configured(
-            ForegroundConfig(HOST, sources),
-            identity=self.identity,
-            cipher=self.spool_cipher,
-            transport=sender or self.sender(),
-            acquisition=acquisition,
-            spool_directory=self.root / "collector",
-            wall_clock=wall_clock,
-            monotonic_clock=monotonic_clock,
-            stop_event=stop if stop is not None else StopAfterWait(),
-        )
+        acquire, acquired = acquisition.acquire, []
+
+        def record(*args, **kwargs):
+            acquired.append(acquire(*args, **kwargs))
+            return acquired[-1]
+
+        with patch.object(acquisition, "acquire", side_effect=record):
+            result = run_configured(
+                ForegroundConfig(HOST, sources),
+                identity=self.identity,
+                cipher=self.spool_cipher,
+                transport=sender or self.sender(),
+                acquisition=acquisition,
+                spool_directory=self.root / "collector",
+                wall_clock=wall_clock,
+                monotonic_clock=monotonic_clock,
+                stop_event=stop if stop is not None else StopAfterWait(),
+            )
+        # Report an unexpected acquisition error here, not as a later symptom.
+        self.assertEqual(tuple(item.result.errors for item in acquired), errors)
+        return result
 
     def history(self):
         history = EncryptedHistory(
@@ -187,7 +199,9 @@ print("Status: ● Running — serving synthetic-private-label")
                 self.assertNotIn(b'"daemon_state"', raw)
 
     def test_failed_source_unknown_independent_success_delivered(self):
-        result = self.run_composed(self.acquisition(), sources=(STATUS, DOCTOR))
+        result = self.run_composed(
+            self.acquisition(), sources=(STATUS, DOCTOR), errors=((), ("timeout",))
+        )
         self.assertEqual(
             (result.status, result.collections, result.deliveries), ("stopped", 1, 1)
         )
@@ -231,11 +245,14 @@ print("Status: ● Running — serving synthetic-private-label")
 
     def test_stop_during_real_acquisition_reaps_without_persisting(self):
         stop = threading.Event()
+        started = threading.Event()
+
         def cancel_after_start():
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 receipt = self.root / "producer.pid"
                 if receipt.exists() and receipt.read_text():
+                    started.set()
                     break
                 time.sleep(0.005)
             stop.set()
@@ -243,10 +260,13 @@ print("Status: ● Running — serving synthetic-private-label")
         timer = threading.Thread(target=cancel_after_start)
         timer.start()
         try:
-            result = self.run_composed(self.acquisition(mode="hang"), stop=stop)
+            result = self.run_composed(
+                self.acquisition(mode="hang"), stop=stop, errors=(("unavailable",),)
+            )
         finally:
-            timer.join(timeout=3)
+            timer.join(timeout=6)
             self.assertFalse(timer.is_alive())
+        self.assertTrue(started.is_set())
         self.assertEqual(
             (result.status, result.collections, result.deliveries), ("stopped", 0, 0)
         )
@@ -278,6 +298,7 @@ print("Status: ● Running — serving synthetic-private-label")
             self.acquisition(wall_clock=observation_clock),
             stop=AdvancingStop(),
             monotonic_clock=lambda: clock[0],
+            errors=((), ()),
         )
         self.assertEqual(calls[::2], [0.0, 120.0])
         self.assertEqual((result.status, result.collections), ("stopped", 2))

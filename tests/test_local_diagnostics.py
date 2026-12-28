@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from gargoyl.collector import collect
@@ -118,13 +119,24 @@ class LogEvidenceTests(unittest.TestCase):
         self.assertEqual(capture.call_count, 2)
 
     def test_real_owned_reader_child_is_bounded_for_output_and_timeout(self):
-        for code in ("import sys,time;sys.stderr.write('x'*70000);sys.stderr.flush();time.sleep(10)",
-                     "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(10)"):
-            start = time.monotonic()
-            data, clean = _capture([sys.executable, '-c', code], threading.Event())
-            self.assertIsNone(data)
-            self.assertTrue(clean)
-            self.assertLess(time.monotonic()-start, 3.5)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        ready = Path(temp.name) / 'ready'
+        start = time.monotonic()
+        # The reader's 2 s limit is reached once the child is ready, not while it starts.
+        clock = SimpleNamespace(monotonic=lambda: 2 if ready.exists() or time.monotonic() - start > 15 else 0)
+        with patch('gargoyl.collector_coordinator_log.time', clock):
+            for code, signals_ready in (
+                    ("import sys,time;sys.stderr.write('x'*70000);sys.stderr.flush();time.sleep(5)", False),
+                    ("import signal,sys,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+                     "open(sys.argv[1],'w').close();time.sleep(30)", True)):
+                self.assertEqual(_capture([sys.executable, '-c', code, str(ready)], threading.Event()),
+                                 (None, True))
+                self.assertEqual(ready.exists(), signals_ready)
+        start = time.monotonic()
+        self.assertEqual(_capture([sys.executable, '-c', 'import time;time.sleep(10)'], threading.Event()),
+                         (None, True))
+        self.assertLess(time.monotonic()-start, 3.5)
         stop = threading.Event()
         stop.set()
         with patch('gargoyl.collector_coordinator_log.subprocess.Popen') as spawn:

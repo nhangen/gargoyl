@@ -76,7 +76,7 @@ class CliTests(unittest.TestCase):
         with patch.dict(os.environ, {'PRIVATE_PARENT_MARKER': 'secret'}):
             code, output, error = self.run_main(self.capture())
         value = json.loads(output)
-        self.assertEqual((code, error), (0, ''))
+        self.assertEqual((code, error, value['errors']), (0, '', []))
         self.assertTrue(value['cleanup_complete'])
         self.assertEqual(value['readings']['daemon_state']['value'], 'stopped')
         self.assertNotIn('secret', output)
@@ -98,6 +98,7 @@ class CliTests(unittest.TestCase):
             self.write(body)
             code, output, error = self.run_main(self.capture())
             self.assertEqual(code, 1)
+            self.assertEqual(json.loads(output)['errors'], ['unavailable'])
             self.assertEqual(json.loads(output)['readings'], {})
             self.assertNotIn('private-marker', output + error)
 
@@ -118,7 +119,7 @@ class CliTests(unittest.TestCase):
             process = subprocess.Popen([sys.executable, '-m', 'gargoyl', *self.capture()],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
-                deadline = time.monotonic() + 3
+                deadline = time.monotonic() + 10
                 while not marker.exists() and time.monotonic() < deadline:
                     time.sleep(.01)
                 self.assertTrue(marker.exists())
@@ -135,10 +136,11 @@ class CliTests(unittest.TestCase):
                     process.communicate()
 
     def test_real_timeout_is_bounded(self):
-        self.write("print('Status: ● Running', flush=True)\ntime.sleep(30)")
+        self.write("print('Status: ● Running', flush=True)\nopen('printed', 'w').close()\ntime.sleep(30)")
         start = time.monotonic()
         code, output, _ = self.run_main(self.capture())
         self.assertLess(time.monotonic() - start, 7)
+        self.assertTrue((self.path / 'printed').exists())
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(output)['errors'], ['timeout'])
         self.assertEqual(json.loads(output)['readings'], {})
@@ -148,8 +150,8 @@ class CliTests(unittest.TestCase):
         args = self.capture()
         args[1] = 'doctor'
         code, output, error = self.run_main(args)
-        self.assertEqual((code, error), (0, ''))
         value = json.loads(output)
+        self.assertEqual((code, error, value['errors']), (0, '', []))
         self.assertEqual(value['readings']['doctor_state']['value'], 'passed')
         self.assertNotIn('Synthetic Chip', output)
 

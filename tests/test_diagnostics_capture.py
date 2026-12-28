@@ -9,7 +9,7 @@ from unittest.mock import patch
 import test_repair_host_adapter as host_fixtures
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from test_collector_adapters import DOCTOR_TEXT
-from test_repair_host_adapter import HOST, NOW, OTHER
+from test_repair_host_adapter import HOST, NOW, OTHER, assert_one_clean_acquisition
 
 from gargoyl.collector_acquisition import AcquisitionResult
 from gargoyl.collector_adapters import AdapterResult
@@ -44,10 +44,10 @@ class DiagnosticsCaptureTests(unittest.TestCase):
         self.acquire, self.store = self.fixture.acquire, self.fixture.store
         self.write_report(FAILED)
         self.adapter = DiagnosticsCaptureAdapter(HOST, acquirer=self.acquire, store=self.store,
-                                                  wall_clock=lambda: NOW, total_timeout_seconds=2)
+                                                  wall_clock=lambda: NOW, total_timeout_seconds=6)
         key = Ed25519PrivateKey.generate()
         manifest = canonical(dict(schema_version=1, runbook_id="diagnostics_capture", version=1,
-                                  operation="diagnostics_capture", timeout_seconds=3))
+                                  operation="diagnostics_capture", timeout_seconds=6))
         self.catalog = RunbookCatalog(trusted_keys={"test": key.public_key().public_bytes_raw()},
                                      allowed_versions=frozenset({("diagnostics_capture", 1,
                                                                  hashlib.sha256(manifest).hexdigest())}))
@@ -108,9 +108,12 @@ class DiagnosticsCaptureTests(unittest.TestCase):
         self.assertEqual(self.store.snapshots(now=NOW), [])
 
     def test_timeout_after_complete_output_does_not_publish(self):
-        self.write_report(FAILED, "sys.stdout.flush(); time.sleep(10)\n")
+        self.write_report(FAILED, "sys.stdout.flush(); open('ready', 'w').close(); time.sleep(10)\n")
+        self.adapter._acquirer = self.fixture.expiring_acquirer()
         with patch.object(self.store, "accept") as accept:
-            self.assertEqual(self.execute().outcome, "outcome_unknown")
+            result = self.execute()
+            self.assertTrue(self.fixture.producer_ready())
+            self.assertEqual(result.outcome, "outcome_unknown")
             accept.assert_not_called()
 
     def test_incomplete_cleanup_halts_and_cancellation_never_launches(self):
@@ -137,8 +140,10 @@ class DiagnosticsCaptureTests(unittest.TestCase):
                 launch.assert_not_called()
 
     def test_late_write_retains_failed_evidence_with_unknown_outcome(self):
-        self.adapter._clock = iter((0., 0., 0., 3.)).__next__
-        self.assertEqual(self.execute().reason, "deadline_exceeded")
+        self.adapter._clock = iter((0., 0., 0., 7.)).__next__
+        with assert_one_clean_acquisition(self, self.acquire):
+            result = self.execute()
+        self.assertEqual(result.reason, "deadline_exceeded")
         self.assertEqual(self.store.snapshots(now=NOW)[0]["fields"]["doctor_state"]["value"], "failed")
 
     def test_authenticated_runtime_durable_receipt_restart_and_no_repeat(self):
@@ -158,7 +163,8 @@ class DiagnosticsCaptureTests(unittest.TestCase):
         runtime, audit = self.runtime()
         audit._db.execute("CREATE TRIGGER fail_terminal BEFORE UPDATE ON records "
                           "BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
-        receipt = runtime.execute(self.plan, self.confirmation, stop_event=self.event).as_dict()
+        with assert_one_clean_acquisition(self, self.acquire):
+            receipt = runtime.execute(self.plan, self.confirmation, stop_event=self.event).as_dict()
         self.assertEqual((receipt["outcome"], receipt["reason"]), ("outcome_unknown", "audit_unavailable"))
         self.assertEqual(audit.lookup(CLICK).as_dict()["state"], "started")
         self.assertEqual(len(self.store.snapshots(now=NOW)), 1)

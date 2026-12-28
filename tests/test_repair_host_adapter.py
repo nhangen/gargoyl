@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,6 +27,20 @@ OTHER = "00000000-0000-4000-8000-000000000002"
 NOW = "2026-01-01T00:00:00Z"
 
 
+@contextmanager
+def assert_one_clean_acquisition(test, acquirer):
+    """An acquirer timeout can report the same result as the failure under test."""
+    acquire, acquired = acquirer.acquire, []
+
+    def record(*args, **kwargs):
+        acquired.append(acquire(*args, **kwargs))
+        return acquired[-1]
+
+    with patch.object(acquirer, "acquire", side_effect=record):
+        yield
+    test.assertEqual([item.result.errors for item in acquired], [()])
+
+
 class StatusRefreshTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -34,23 +49,36 @@ class StatusRefreshTests(unittest.TestCase):
         self.producer = self.path / "synthetic-producer"
         self.write_producer("assert sys.argv[1:] == ['status']\nprint('Status: ○ Stopped')\n")
         self.wall = lambda: NOW
-        self.acquire = BoundedAcquirer(str(self.producer), environment={}, cwd=str(self.path),
-                                       wall_clock=self.wall, monotonic_clock=time.monotonic,
-                                       total_timeout_seconds=1, cleanup_grace_seconds=.4)
+        self.acquire = self.acquirer()
         self.ciphers = {HOST: SpoolCipher(CollectionIdentity(HOST), os.urandom(32))}
         self.store = EvidenceStore(self.path / "evidence", self.ciphers, RetentionPolicy(), NOW)
         self.addCleanup(self.store.close)
         self.adapter = StatusRefreshAdapter(HOST, acquirer=self.acquire, store=self.store,
-                                            wall_clock=self.wall, total_timeout_seconds=2)
+                                            wall_clock=self.wall, total_timeout_seconds=6)
         key = Ed25519PrivateKey.generate()
         manifest = canonical(dict(schema_version=1, runbook_id="status_refresh", version=1,
-                                  operation="status_refresh", timeout_seconds=3))
+                                  operation="status_refresh", timeout_seconds=6))
         catalog = RunbookCatalog(trusted_keys={"test": key.public_key().public_bytes_raw()},
                                  allowed_versions=frozenset({("status_refresh", 1,
                                                              hashlib.sha256(manifest).hexdigest())}))
         book = catalog.verify_runbook(manifest, key.sign(SIGNING_CONTEXT + manifest), key_id="test")
         self.plan = catalog.plan(book, HOST, [], now=NOW)
         self.event = threading.Event()
+
+    def acquirer(self, **overrides):
+        options = dict(environment={}, cwd=str(self.path), wall_clock=self.wall,
+                       monotonic_clock=time.monotonic,
+                       total_timeout_seconds=5, cleanup_grace_seconds=1)
+        options.update(overrides)
+        return BoundedAcquirer(str(self.producer), **options)
+
+    def producer_ready(self):
+        return (self.path / "ready").exists()
+
+    def expiring_acquirer(self):
+        # Time out as soon as the producer reports it is ready, however long it
+        # took to start.
+        return self.acquirer(monotonic_clock=lambda: 10 if self.producer_ready() else 0)
 
     def write_producer(self, body):
         self.producer.write_text(f"#!{sys.executable}\nimport sys, time\n" + body)
@@ -97,13 +125,15 @@ class StatusRefreshTests(unittest.TestCase):
                 launch.assert_not_called()
         with self.assertRaises(PolicyError):
             StatusRefreshAdapter(OTHER, acquirer=self.acquire, store=self.store, wall_clock=self.wall)
+        # A one-second acquirer keeps True (== 1) from failing on size alone.
+        short = self.acquirer(total_timeout_seconds=1, cleanup_grace_seconds=.4)
         for budget in (True, 10**1000, float("nan"), .5):
             with self.assertRaises(PolicyError):
-                StatusRefreshAdapter(HOST, acquirer=self.acquire, store=self.store,
+                StatusRefreshAdapter(HOST, acquirer=short, store=self.store,
                                      wall_clock=self.wall, total_timeout_seconds=budget)
 
     def test_diagnostics_and_short_manifest_budget_never_launch(self):
-        for operation, budget in (("diagnostics_capture", 3), ("status_refresh", 1)):
+        for operation, budget in (("diagnostics_capture", 6), ("status_refresh", 1)):
             value = self.plan.as_dict()
             value["runbook"]["manifest"].update(operation=operation, runbook_id=operation,
                                                timeout_seconds=budget)
@@ -113,10 +143,15 @@ class StatusRefreshTests(unittest.TestCase):
                 launch.assert_not_called()
 
     def test_child_held_pipe_timeout_never_publishes(self):
-        self.write_producer("import os\nif os.fork() == 0: time.sleep(10)\n"
+        # Ready only after the leader has exited, with time for a wrong early success.
+        self.write_producer("import os\nleader = os.getpid()\nif os.fork() == 0:\n"
+                            "    while os.getppid() == leader: time.sleep(.01)\n"
+                            "    time.sleep(.2); open('ready', 'w').close(); time.sleep(10)\n"
                             "else: print('Status: ● Running', flush=True)\n")
+        self.adapter._acquirer = self.expiring_acquirer()
         with patch.object(self.store, "accept") as accept:
             result = self.execute()
+            self.assertTrue(self.producer_ready())
             self.assertEqual(result.outcome, "outcome_unknown")
             accept.assert_not_called()
 
@@ -130,9 +165,11 @@ class StatusRefreshTests(unittest.TestCase):
         self.assertEqual(self.store.snapshots(now=NOW), [])
 
     def test_timeout_never_publishes_partial_success(self):
-        self.write_producer("print('Status: ● Running', flush=True); time.sleep(10)")
+        self.write_producer("print('Status: ● Running', flush=True); open('ready', 'w').close(); time.sleep(10)")
+        self.adapter._acquirer = self.expiring_acquirer()
         with patch.object(self.store, "accept") as accept:
             result = self.execute()
+            self.assertTrue(self.producer_ready())
             self.assertEqual(result.outcome, "outcome_unknown")
             self.assertIn(result.reason, {"deadline_exceeded", "cleanup_incomplete"})
             accept.assert_not_called()
@@ -166,14 +203,18 @@ class StatusRefreshTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 1)
 
     def test_deadline_before_publication(self):
-        self.adapter._clock = iter((0., 0., 2.)).__next__
+        self.adapter._clock = iter((0., 0., 6.)).__next__
         with patch.object(self.store, "accept") as accept:
-            self.assertEqual(self.execute().reason, "deadline_exceeded")
+            with assert_one_clean_acquisition(self, self.acquire):
+                result = self.execute()
+            self.assertEqual(result.reason, "deadline_exceeded")
             accept.assert_not_called()
 
     def test_late_durable_acceptance_is_unknown_without_rollback(self):
-        self.adapter._clock = iter((0., 0., 0., 3.)).__next__
-        self.assertEqual(self.execute().reason, "deadline_exceeded")
+        self.adapter._clock = iter((0., 0., 0., 7.)).__next__
+        with assert_one_clean_acquisition(self, self.acquire):
+            result = self.execute()
+        self.assertEqual(result.reason, "deadline_exceeded")
         self.assertEqual(len(self.store.snapshots(now=NOW)), 1)
 
     def test_cancel_during_durable_acceptance_does_not_rollback(self):
