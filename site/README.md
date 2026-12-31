@@ -1,10 +1,14 @@
 # gargoyl.dev
 
-Static homepage for Gargoyl. One third-party request: Google Analytics
-(gtag, property Gargoyl (gargoyl.dev), measurement ID G-1DC6Z83Z0P) plus an
-inline `site_click` event tracker. The display face (Archivo, SIL OFL 1.1)
-is self-hosted, and the site ships no other JavaScript beyond the GA snippet
-and the copy-button/click-tracker inline scripts.
+Public static homepage and developer docs for Gargoyl use Google Analytics
+(gtag, property Gargoyl (gargoyl.dev), measurement ID G-1DC6Z83Z0P) and
+Cloudflare Web Analytics (injected by Cloudflare). The homepage also has an
+inline `site_click` event tracker. The docs GA loader runs only on the public
+HTTPS docs page, reports the canonical docs URL without query or fragment,
+reduces its referrer to the origin, honors Do Not Track and Global Privacy
+Control, and disables Google signals and ad personalization. It does not track doc link clicks. The local application and
+fleet dashboard do not load website analytics. The display face (Archivo,
+SIL OFL 1.1) is self-hosted.
 
 - `links.json`: **the one place for external links** (GitHub, X, pilot sign-up)
 - `src/`: page source. Links are written as `{{link:<name>}}` in `src/index.html`
