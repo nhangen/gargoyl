@@ -33,6 +33,7 @@
     (function () {
       if (window.location.origin !== 'https://gargoyl.dev') return;
       if (window.location.pathname !== '/docs/' && window.location.pathname !== '/docs/index.html') return;
+      if (navigator.doNotTrack === '1' || navigator.globalPrivacyControl === true) return;
       window.dataLayer = window.dataLayer || [];
       window.gtag = function () { window.dataLayer.push(arguments); };
       window.gtag('js', new Date());

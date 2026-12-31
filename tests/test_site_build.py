@@ -128,6 +128,8 @@ class SiteTest(unittest.TestCase):
             self.assertEqual(set(re.findall(r"G-[A-Z0-9]{10}", docs)), {property_id})
             self.assertIn("window.location.origin !== 'https://gargoyl.dev'", docs)
             self.assertIn("window.location.pathname !== '/docs/'", docs)
+            self.assertIn("navigator.doNotTrack === '1'", docs)
+            self.assertIn("navigator.globalPrivacyControl === true", docs)
             self.assertIn("page_location: 'https://gargoyl.dev/docs/'", docs)
             self.assertIn("new URL(document.referrer).origin", docs)
             self.assertIn("allow_google_signals: false", docs)
