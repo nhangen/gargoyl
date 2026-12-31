@@ -117,6 +117,24 @@ class SiteTest(unittest.TestCase):
             self.assertIn('<a class="header-link" href="/">', page)
             self.assertIn('<a href="/">Home</a>', page)
 
+    def test_docs_use_the_public_site_analytics_property_with_host_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "dist"
+            self.assertEqual(site_build.main(["--out", str(out)]), 0)
+            home = (out / "index.html").read_text(encoding="utf-8")
+            docs = (out / "docs" / "index.html").read_text(encoding="utf-8")
+            property_id = "G-1DC6Z83Z0P"
+            self.assertIn(property_id, home)
+            self.assertEqual(set(re.findall(r"G-[A-Z0-9]{10}", docs)), {property_id})
+            self.assertIn("window.location.origin !== 'https://gargoyl.dev'", docs)
+            self.assertIn("window.location.pathname !== '/docs/'", docs)
+            self.assertIn("page_location: 'https://gargoyl.dev/docs/'", docs)
+            self.assertIn("new URL(document.referrer).origin", docs)
+            self.assertIn("allow_google_signals: false", docs)
+            self.assertIn("allow_ad_personalization_signals: false", docs)
+            self.assertIn("Public website analytics: Google Analytics and Cloudflare Web Analytics", docs)
+            self.assertNotIn("site_click", docs)
+
     def test_built_page_and_manifest_resolve_to_published_icons(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "dist"

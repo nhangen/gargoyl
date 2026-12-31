@@ -29,6 +29,25 @@
   <link rel="manifest" href="/icon/manifest.webmanifest">
   <link rel="preload" href="/fonts/archivo-latin-variable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
+  <script>
+    (function () {
+      if (window.location.origin !== 'https://gargoyl.dev') return;
+      if (window.location.pathname !== '/docs/' && window.location.pathname !== '/docs/index.html') return;
+      window.dataLayer = window.dataLayer || [];
+      window.gtag = function () { window.dataLayer.push(arguments); };
+      window.gtag('js', new Date());
+      window.gtag('config', 'G-1DC6Z83Z0P', {
+        page_location: 'https://gargoyl.dev/docs/',
+        page_referrer: document.referrer ? new URL(document.referrer).origin : '',
+        allow_google_signals: false,
+        allow_ad_personalization_signals: false
+      });
+      var script = document.createElement('script');
+      script.async = true;
+      script.src = 'https://www.googletagmanager.com/gtag/js?id=G-1DC6Z83Z0P';
+      document.head.appendChild(script);
+    })();
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -246,7 +265,7 @@ python tools/build_macos_app.py --output dist --python .venv/bin/python</code></
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <p>Built by <a target="_blank" {{link:linkedin}}>Nathan Hangen</a></p>
+      <p>Built by <a target="_blank" {{link:linkedin}}>Nathan Hangen</a><br>Public website analytics: Google Analytics and Cloudflare Web Analytics. The local app does not use them.</p>
       <nav aria-label="Footer">
         <a href="/">Home</a>
         <a href="/docs/" target="_blank" rel="noopener">Docs</a>
